@@ -20,7 +20,8 @@
     ··················································································
 </code>
 <h2>
-    <p> A modular, web-based ham radio station control and logging application for Linux</p>
+    <p> A modular, web-based ham radio station control and logging application for Linux,
+    renaming to Telchines</p>
 </h2>
 <img src="https://img.shields.io/badge/Python-3.8%2B-blue?logo=python" alt="Python" class="my-2 rounded-lg max-w-full" loading="lazy">
 <img src="https://img.shields.io/badge/Flask-3.0-green?logo=flask" alt="Flask" class="my-2 rounded-lg max-w-full" loading="lazy">
