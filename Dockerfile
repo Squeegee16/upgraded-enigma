@@ -626,6 +626,7 @@ COPY --chown=hamradio:hamradio requirements.txt .
 COPY --chown=hamradio:hamradio config.py .
 COPY --chown=hamradio:hamradio secret_key_manager.py .
 COPY --chown=hamradio:hamradio app.py .
+COPY --chown=hamradio:hamradio healthcheck.py .
 COPY --chown=hamradio:hamradio models ./models/
 COPY --chown=hamradio:hamradio auth ./auth/
 COPY --chown=hamradio:hamradio dashboard ./dashboard/
@@ -651,10 +652,7 @@ HEALTHCHECK \
     --timeout=10s \
     --start-period=60s \
     --retries=3 \
-    CMD /opt/venv/bin/python -c \
-        "import urllib.request; \
-        urllib.request.urlopen('http://localhost:5000/').read()" \
-        || exit 1
+    CMD ["/opt/venv/bin/python", "/app/healthcheck.py"]
 
 ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
 # Explicitly use venv python to avoid system python being used
