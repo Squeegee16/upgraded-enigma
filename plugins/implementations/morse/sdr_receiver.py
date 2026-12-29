@@ -42,6 +42,8 @@ import time
 import math
 from datetime import datetime
 
+from devices.device_manager import get_device_manager
+
 # ---------------------------------------------------------------
 # Check for optional dependencies at module load time.
 # This prevents import errors from crashing the plugin.
@@ -241,9 +243,12 @@ class SDRMorseReceiver:
 
         Args:
             source: 'sdr', 'radio', or 'mock'
+
+        Returns:
+            tuple: (success: bool, message: str)
         """
         if source not in ('sdr', 'radio', 'mock'):
-            return
+            return False, "Invalid source"
 
         was_running = self._running
         if was_running:
@@ -254,7 +259,8 @@ class SDRMorseReceiver:
         self._status['fallback_reason'] = None
 
         if was_running:
-            self.start()
+            return self.start()
+        return True, f"Source: {source}"
 
     def start(self):
         """
@@ -272,6 +278,19 @@ class SDRMorseReceiver:
         """
         if self._running:
             return False, "Already running"
+        if self._thread and self._thread.is_alive():
+            return False, "Still stopping, try again shortly"
+
+        # Only one plugin can use the SDR at a time. The receive
+        # thread releases it once the device is closed.
+        if self._source == 'sdr' and \
+                RTLSDR_AVAILABLE and NUMPY_AVAILABLE:
+            claimed, reason = get_device_manager().claim(
+                'sdr', 'Morse', self.stop
+            )
+            if not claimed:
+                self._status['error'] = reason
+                return False, reason
 
         self._running = True
         self._status['running'] = True
@@ -341,15 +360,8 @@ class SDRMorseReceiver:
         self._status['running'] = False
         self._status['tone_detected'] = False
 
-        # Close RTL-SDR device
-        if self._sdr_device is not None:
-            try:
-                self._sdr_device.close()
-            except Exception:
-                pass
-            self._sdr_device = None
-
-        # Wait for thread
+        # The thread closes the SDR itself: closing it from here
+        # during a read can crash the driver
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=3)
 
@@ -577,6 +589,7 @@ class SDRMorseReceiver:
                 except Exception:
                     pass
                 self._sdr_device = None
+            get_device_manager().release('sdr', 'Morse')
 
             print("[Morse][SDR] RTL-SDR loop ended")
 
@@ -711,6 +724,9 @@ class SDRMorseReceiver:
         CW exchanges at the configured WPM.
         """
         import random
+
+        # The SDR is not in use here, so others can have it
+        get_device_manager().release('sdr', 'Morse')
 
         messages = [
             "DE W1AW K",

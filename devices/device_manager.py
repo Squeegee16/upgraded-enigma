@@ -56,11 +56,15 @@ class DeviceManager:
             'gps': None,
         }
 
+        # Called to make the owner stop using the device
+        self._on_release = {}
+
         # Claim history for logging
         self._history = []
         self._max_history = 100
 
-    def claim(self, device_name, plugin_name):
+    def claim(self, device_name, plugin_name,
+              on_release=None):
         """
         Claim exclusive access to a device for a plugin.
 
@@ -72,6 +76,9 @@ class DeviceManager:
         Args:
             device_name: 'sdr', 'radio', or 'gps'
             plugin_name: Name of the requesting plugin
+            on_release: Called when the user releases the device
+                from the dashboard. It must stop the plugin from
+                using the device and then release it.
 
         Returns:
             tuple: (success: bool, message: str)
@@ -89,15 +96,16 @@ class DeviceManager:
             # Claimed by a different plugin
             if current_owner is not None:
                 msg = (
-                    f"{device_name.upper()} is currently "
-                    f"in use by the {current_owner} plugin. "
-                    f"Please disconnect it from {current_owner} "
-                    f"before using it here."
+                    f"The {device_name.upper()} is in use by the "
+                    f"{current_owner} plugin. Stop it there, or "
+                    f"release it from the dashboard, then try "
+                    f"again."
                 )
                 return False, msg
 
             # Claim the device
             self._owners[device_name] = plugin_name
+            self._on_release[device_name] = on_release
             self._claimed_at[device_name] = (
                 datetime.utcnow().isoformat()
             )
@@ -130,15 +138,17 @@ class DeviceManager:
         if device_name not in self.MANAGED_DEVICES:
             return True, "Not a managed device"
 
+        if plugin_name is None:
+            return self._force_release(device_name)
+
         with self._lock:
             current_owner = self._owners.get(device_name)
 
             if current_owner is None:
                 return True, "Device not claimed"
 
-            # Only owner or admin (None) can release
-            if (plugin_name is not None and
-                    current_owner != plugin_name):
+            # Only the owner can release
+            if current_owner != plugin_name:
                 return (
                     False,
                     f"Cannot release {device_name}: "
@@ -148,9 +158,10 @@ class DeviceManager:
             self._owners[device_name] = None
             self._claimed_at[device_name] = None
 
+            self._on_release[device_name] = None
+
             self._add_history(
-                'release', device_name,
-                plugin_name or 'admin'
+                'release', device_name, plugin_name
             )
 
             return (
@@ -158,9 +169,47 @@ class DeviceManager:
                 f"{device_name.upper()} released"
             )
 
+    def _force_release(self, device_name):
+        """
+        Stop the owner of a device, then release the device.
+
+        Clearing the owner alone would let a second plugin open
+        a device that is still in use.
+
+        Args:
+            device_name: Device to release
+
+        Returns:
+            tuple: (success: bool, message: str)
+        """
+        with self._lock:
+            owner = self._owners[device_name]
+            on_release = self._on_release.get(device_name)
+        if owner is None:
+            return True, "Device not claimed"
+
+        # Not under the lock: the plugin calls release() itself
+        if on_release:
+            try:
+                on_release()
+            except Exception as e:
+                return False, f"Could not stop {owner}: {e}"
+
+            if self.get_owner(device_name) == owner:
+                return False, (
+                    f"{owner} is still using the "
+                    f"{device_name.upper()}"
+                )
+            return True, (
+                f"{device_name.upper()} released, "
+                f"{owner} stopped"
+            )
+
+        return self.release(device_name, owner)
+
     def release_all(self, plugin_name):
         """
-        Release all devices claimed by a plugin.
+        Stop a plugin's use of all its devices and release them.
 
         Called when a plugin page is navigated away from
         or when the plugin is shut down.
@@ -169,15 +218,10 @@ class DeviceManager:
             plugin_name: Plugin releasing its devices
         """
         released = []
-        with self._lock:
-            for device in self.MANAGED_DEVICES:
-                if self._owners.get(device) == plugin_name:
-                    self._owners[device] = None
-                    self._claimed_at[device] = None
-                    released.append(device)
-                    self._add_history(
-                        'release_all', device, plugin_name
-                    )
+        for device in self.get_plugin_devices(plugin_name):
+            success, _ = self._force_release(device)
+            if success:
+                released.append(device)
 
         return released
 

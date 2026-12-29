@@ -584,6 +584,7 @@ class P25SurveyPlugin(BasePlugin):
                 return jsonify({
                     'success': success,
                     'message': message,
+                    'error': None if success else message,
                     'status': self.engine.get_status()
                 })
             except Exception as e:
@@ -649,11 +650,15 @@ class P25SurveyPlugin(BasePlugin):
                         'success': False,
                         'error': 'Invalid source'
                     }), 400
+                success, message = True, ''
                 if self.engine:
-                    self.engine.set_source(source)
+                    success, message = (
+                        self.engine.set_source(source)
+                    )
                 self._save_config({'source': source})
                 return jsonify({
-                    'success': True,
+                    'success': success,
+                    'error': None if success else message,
                     'source': source,
                     'status': (
                         self.engine.get_status()

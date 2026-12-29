@@ -571,14 +571,18 @@ class MorsePlugin(BasePlugin):
                         'error': 'Invalid source'
                     }), 400
 
+                success, message = True, ''
                 if self.receiver:
-                    self.receiver.set_source(source)
+                    success, message = (
+                        self.receiver.set_source(source)
+                    )
                     self._save_config(
                         {'default_source': source}
                     )
 
                 return jsonify({
-                    'success': True,
+                    'success': success,
+                    'error': None if success else message,
                     'source': source,
                     'message': (
                         f'Switched to {source}'

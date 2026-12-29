@@ -47,6 +47,8 @@ import time
 from datetime import datetime
 from collections import deque
 
+from devices.device_manager import get_device_manager
+
 # At the top of p25survey/p25_engine.py
 # Find the existing import from p25_constants and add COMMON_TALKGROUPS
 from plugins.implementations.p25survey.p25_constants import (
@@ -516,15 +518,22 @@ class P25SurveyEngine:
         else:
             success, msg = self._start_radio_receive()
 
+        if not success:
+            self._stop_event.set()
+            self._running = False
+            self._scan_state = 'IDLE'
+            self._channel['frequency'] = self._center_frequency
+            return False, msg
+
         # Without a receive process this is demo mode, which has
         # nothing to retune
-        if success and survey and self._decoder_process:
+        if survey and self._decoder_process:
             self._start_survey_scanner()
             msg = (
                 f"[P25][ENGINE] Surveying "
                 f"{len(self._survey_freqs)} frequencies"
             )
-        elif success and mode == 'survey' and not survey:
+        elif mode == 'survey' and not survey:
             msg += (
                 " (not scanning: survey needs the SDR source "
                 "and a frequency list)"
@@ -585,6 +594,14 @@ class P25SurveyEngine:
                 self._start_mock_receive()
                 return True, "Demo mode (no decoder)"
 
+            # Only one plugin can use the SDR at a time
+            claimed, reason = get_device_manager().claim(
+                'sdr', 'P25Survey', self.stop_receive
+            )
+            if not claimed:
+                self._add_log(f"[P25][ENGINE] {reason}", 'warning')
+                return False, reason
+
             try:
                 self._open_sdr()
                 self._add_log(
@@ -600,6 +617,8 @@ class P25SurveyEngine:
                 self._add_log(
                     f"[P25][ENGINE] SDR start error: {e}", 'error'
                 )
+                self._stop_pipeline()
+                get_device_manager().release('sdr', 'P25Survey')
                 self._start_mock_receive()
                 return True, f"[P25][ENGINE] Error — demo mode"
 
@@ -1368,6 +1387,7 @@ class P25SurveyEngine:
             self._running = False
             self._scan_state = 'IDLE'
             self._stop_pipeline()
+            get_device_manager().release('sdr', 'P25Survey')
             self._channel['frequency'] = self._center_frequency
 
             with self._active_call_lock:
@@ -1395,16 +1415,22 @@ class P25SurveyEngine:
             self._channel['frequency'] = self._center_frequency
 
     def set_source(self, source):
-        """Switch receive source."""
+        """
+        Switch receive source.
+
+        Returns:
+            tuple: (success: bool, message: str)
+        """
         if source not in ('sdr', 'radio'):
-            return
+            return False, "Invalid source"
         was_running = self._running
         if was_running:
             self.stop_receive()
         self._source = source
         self._channel['source'] = source
         if was_running:
-            self.start_receive()
+            return self.start_receive()
+        return True, f"Source: {source}"
 
     def set_nac(self, nac):
         """Set NAC filter — always stores as int."""

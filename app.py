@@ -18,14 +18,11 @@ from datetime import datetime
 
 from flask import (
     Flask, redirect, url_for,
-    render_template, request, jsonify
+    render_template
 )
 
-# Flask-Login — import login_required here so it is
-# available throughout app.py including inline routes
 from flask_login import (
     LoginManager,
-    login_required,   # ← THIS WAS MISSING
     current_user
 )
 
@@ -297,6 +294,12 @@ def create_app(config_name='default'):
     # ------------------------------------------------------------------
     # Initialise Plugin System
     # ------------------------------------------------------------------
+    # Register device manager. Before the plugins, because they
+    # can claim a device as soon as they load.
+    from devices.device_manager import get_device_manager
+    app.extensions['device_manager'] = get_device_manager()
+    print("[APP] ✓ Device manager registered")
+
     print("[APP] Initializing plugin system...")
 
     try:
@@ -327,12 +330,6 @@ def create_app(config_name='default'):
 
         app.extensions['plugin_loader'] = _EmptyLoader()
         plugins = {}
-    # Register device manager
-    from devices.device_manager import DeviceManager
-    device_manager = DeviceManager()
-    app.extensions['device_manager'] = device_manager
-    print("[APP] ✓ Device manager registered")
-    
     # ------------------------------------------------------------------
     # Template Context Processor
     # Injects shared variables into every template render.
@@ -392,31 +389,6 @@ def create_app(config_name='default'):
                 '<p><a href="/auth/register">Register</a></p>'
                 '</body></html>'
             ), 200
-    # ------------------------------------------------------------------
-    # Plugin release
-    # ------------------------------------------------------------------        
-    @app.route('/plugin/release_devices', methods=['POST'])
-    @login_required
-    def release_plugin_devices():
-        """
-        Release all devices claimed by a plugin.
-
-        Called when navigating away from a plugin page.
-        """
-        from flask_login import current_user
-        data = request.get_json() or {}
-        plugin_name = data.get('plugin', '')
-
-        dm = app.extensions.get('device_manager')
-        released = []
-        if dm and plugin_name:
-            released = dm.release_all(plugin_name)
-
-        return jsonify({
-            'success': True,
-            'released': released,
-            'plugin': plugin_name
-        })
     # ------------------------------------------------------------------
     # Error Handlers
     # ------------------------------------------------------------------

@@ -156,6 +156,8 @@ class SatDumpPlugin(BasePlugin):
                 success, msg = self.manager.launch_ui()
                 if success:
                     print(f"[{self.name}][Plugin] ✓ {msg}")
+                else:
+                    print(f"[{self.name}][Plugin] UI: {msg}")
 
             print(f"[{self.name}][Plugin] ✓ Plugin initialized")
             return True
