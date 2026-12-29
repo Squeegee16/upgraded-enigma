@@ -123,7 +123,7 @@ hardware() {
 
     in_image "$options
         -e RADIO_PORT=$radio
-        -e RADIO_MODEL=$(setting RADIO_MODEL 1035)
+        -e RADIO_MODEL=$(setting RADIO_MODEL 1036)
         -e RADIO_BAUD_RATE=$(setting RADIO_BAUD_RATE 38400)
         -e GPS_SERIAL_PORT=$gps
         -e GPS_BAUD_RATE=$(setting GPS_BAUD_RATE 9600)
