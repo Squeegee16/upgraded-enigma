@@ -145,9 +145,9 @@ class SDRMorseReceiver:
         self._source = config.get('source', 'sdr')
 
         # SDR settings
-        self._center_freq = config.get(
+        self._center_freq = round(config.get(
             'center_frequency_mhz', 7.030
-        ) * 1e6  # Convert to Hz
+        ) * 1e6)  # Convert to Hz
         self._sample_rate = 250000
         self._sdr_device = None
 
@@ -214,15 +214,19 @@ class SDRMorseReceiver:
 
         Args:
             freq_mhz: Center frequency in MHz
+
+        Returns:
+            tuple: (success: bool, message: str)
         """
-        self._center_freq = float(freq_mhz) * 1e6
-        self._status['frequency'] = float(freq_mhz)
+        freq_mhz = float(freq_mhz)
+        self._center_freq = round(freq_mhz * 1e6)
+        self._status['frequency'] = freq_mhz
 
         # Update SDR if running
         if self._sdr_device is not None:
             try:
                 self._sdr_device.center_freq = (
-                    int(self._center_freq)
+                    self._center_freq
                 )
                 print(
                     f"[Morse][SDR] Frequency updated: "
@@ -233,6 +237,12 @@ class SDRMorseReceiver:
                     f"[Morse][SDR] Frequency update error: "
                     f"{e}"
                 )
+                return False, (
+                    f"The SDR could not tune to "
+                    f"{freq_mhz:.4f} MHz: {e}"
+                )
+
+        return True, f"Frequency: {freq_mhz:.4f} MHz"
 
     def set_source(self, source):
         """
@@ -476,7 +486,7 @@ class SDRMorseReceiver:
 
             # Configure SDR
             try:
-                sdr.center_freq = int(self._center_freq)
+                sdr.center_freq = self._center_freq
                 sdr.sample_rate = self._sample_rate
                 sdr.gain = self.config.get(
                     'sdr_gain', 30
