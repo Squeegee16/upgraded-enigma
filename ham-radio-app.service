@@ -13,7 +13,7 @@ After=network.target
 Type=simple
 User=hamradio
 WorkingDirectory=/opt/ham_radio_app
-Environment="PATH=/opt/ham_radio_app/venv/bin"
+Environment="PATH=/opt/ham_radio_app/venv/bin:/usr/local/bin:/usr/bin:/bin"
 Environment="FLASK_ENV=production"
 Environment="USE_MOCK_DEVICES=False"
 ExecStart=/opt/ham_radio_app/venv/bin/python app.py

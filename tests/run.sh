@@ -147,8 +147,9 @@ install-debian)
         rm -f /.dockerenv
         export DEBIAN_FRONTEND=noninteractive
         echo "Installing the packages in README.md..."
-        sed -n "/Raspberry Pi OS:/,/^##### Fedora/p" README.md |
-            tr -d "\r" | grep "^    " | sed "s/sudo //" > /tmp/packages
+        sed -n "/^<!-- tests\/run.sh install-debian/,/^\`\`\`$/p" README.md |
+            grep -v "^<!--\|^\`\`\`" | sed "s/sudo //" > /tmp/packages
+        grep -q "apt-get install" /tmp/packages
         bash -e /tmp/packages > /tmp/log 2>&1 ||
             { tail -30 /tmp/log; exit 1; }
         python3 -m venv /tmp/venv
