@@ -39,6 +39,7 @@ Decoder Integration:
 import os
 import json
 import math
+import re
 import shutil
 import subprocess
 import threading
@@ -380,6 +381,10 @@ class P25SurveyEngine:
             'active_since': None,
         }
 
+        # Encryption algorithm of the current call. DSD prints
+        # it on its own line, not with the voice frames.
+        self._call_algorithm = None
+
         self._decoder_name = None
         self._decoder_path = None
         self._find_decoder()
@@ -451,6 +456,7 @@ class P25SurveyEngine:
             return False, "Already running"
 
         self._running = True
+        self._call_algorithm = None
         self._scan_state = 'SCANNING'
         self._stats['active_since'] = (
             datetime.utcnow().isoformat()
@@ -474,6 +480,34 @@ class P25SurveyEngine:
             self._start_survey_scanner()
 
         return success, msg
+
+    def _build_dsd_command(self):
+        """
+        Build the DSD command line for P25 Phase 1.
+
+        Input is raw 48 kHz 16-bit mono audio on stdin. Frame
+        info is printed on stdout, so DSD must not be given -q,
+        which hides it. DSD does not decode Phase 2.
+
+        Returns:
+            list: Command and arguments
+        """
+        cmd = [
+            self._decoder_path,
+            '-f1',          # P25 Phase 1 (-fp is ProVoice)
+            '-pe',          # print encryption details
+            '-i', '-',      # stdin
+            '-o', '-',      # same as input: no output device
+            '-n',           # no audio output
+        ]
+
+        # DSD never flushes stdout, so without line buffering
+        # frames arrive in delayed blocks when piped
+        stdbuf = shutil.which('stdbuf')
+        if stdbuf:
+            cmd = [stdbuf, '-oL'] + cmd
+
+        return cmd
 
     def _start_sdr_pipeline(self):
         """
@@ -541,23 +575,17 @@ class P25SurveyEngine:
 
                 else:
                     # rtl_fm -> dsd pipeline
+                    # DSD expects 48 kHz 16-bit mono on stdin
                     rtl_cmd = [
                         rtl_fm,
                         '-f', str(freq_hz),
                         '-M', 'fm',
-                        '-s', '22050',
+                        '-s', '48000',
                         '-g', str(gain),
-                        '-r', '22050',
                         '-d', str(device),
                         '-'
                     ]
-                    dsd_cmd = [
-                        self._decoder_path,
-                        '-f', 'p',    # P25
-                        '-i', '-',
-                        '-o', '-',
-                        '-n', '-q',
-                    ]
+                    dsd_cmd = self._build_dsd_command()
 
                     self._sdr_process = subprocess.Popen(
                         rtl_cmd,
@@ -571,7 +599,7 @@ class P25SurveyEngine:
                                 self._sdr_process.stdout
                             ),
                             stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE,
+                            stderr=subprocess.STDOUT,
                             text=True,
                             bufsize=1
                         )
@@ -619,16 +647,11 @@ class P25SurveyEngine:
                     '-r', '48000',
                     '-f', 'S16_LE',
                     '-c', '1',
+                    '-t', 'raw',
                     '-'
                 ]
 
-                dsd_cmd = [
-                    self._decoder_path,
-                    '-f', 'p',
-                    '-i', '-',
-                    '-o', '-',
-                    '-n', '-q',
-                ]
+                dsd_cmd = self._build_dsd_command()
 
                 self._sdr_process = subprocess.Popen(
                     arecord_cmd,
@@ -639,7 +662,7 @@ class P25SurveyEngine:
                     dsd_cmd,
                     stdin=self._sdr_process.stdout,
                     stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
                     text=True,
                     bufsize=1
                 )
@@ -735,7 +758,7 @@ class P25SurveyEngine:
                 tsbk.is_encrypted = random.random() < 0.15
                 if tsbk.is_encrypted:
                     tsbk.encryption_algo = random.choice(
-                        [0x00, 0x01, 0x04, 0x80]
+                        [0x81, 0x84, 0xAA]
                     )
 
                 self._process_frame(tsbk)
@@ -833,7 +856,6 @@ class P25SurveyEngine:
         Args:
             line: Output line from decoder
         """
-        import re
         frame = P25Frame()
         line_upper = line.upper()
 
@@ -870,7 +892,11 @@ class P25SurveyEngine:
             except (json.JSONDecodeError, ValueError):
                 pass
 
-        # Parse DSD text output
+        if self._decoder_name == 'dsd':
+            self._parse_dsd_output(line)
+            return
+
+        # Parse other text output
         nac_m = re.search(
             r'NAC[:\s]([0-9A-Fa-f]+)', line
         )
@@ -926,6 +952,71 @@ class P25SurveyEngine:
             self._process_frame(frame)
         else:
             self._add_log(f"OP25: {line[:80]}")
+
+    def _parse_dsd_output(self, line):
+        """
+        Parse a line of DSD output.
+
+        Frames look like this, with 0 for unknown values:
+            Sync:  +P25p1     mod: C4FM inlvl: 37% nac:  293
+            src:  1234567 tg:   100  LDU1  e:
+
+        Encryption details follow on a line of their own:
+            mi: 0011... algid: $84 kid: $1234
+
+        Args:
+            line: Output line from DSD
+        """
+        algorithm = re.search(
+            r'algid: \$([0-9a-f]+) kid: \$([0-9a-f]+)', line
+        )
+        if algorithm:
+            # Unknown values are most likely reception errors
+            value = int(algorithm.group(1), 16)
+            if value in ENCRYPTION_ALGOS:
+                self._call_algorithm = value
+            return
+
+        # "(LDU1)" in brackets is DSD's guess after it failed to
+        # verify the frame header. The NAC is unreliable then.
+        match = re.search(
+            r'^Sync:.*?(?:nac: +([0-9A-F]+) )?src: +(\d+) '
+            r'tg: +(\d+) +(\(?)(?:Ignoring )?'
+            r'(HDU|LDU1|LDU2|TDULC|TDU|TSDU|PDU)\b',
+            line
+        )
+        if not match:
+            self._add_log(f"[P25] DSD: {line[:80]}")
+            return
+
+        nac, source, talkgroup, guessed, unit = match.groups()
+
+        frame = P25Frame()
+        frame.frequency = self._channel['frequency']
+        if nac and not guessed:
+            frame.nac = int(nac, 16)
+        frame.source_unit = int(source)
+        frame.talkgroup = int(talkgroup)
+
+        # DSD calls trunking blocks TSDU, the plugin TSBK
+        frame.duid_name = 'TSBK' if unit == 'TSDU' else unit
+        frame.duid = {
+            'HDU': 0x0, 'TDU': 0x3, 'LDU1': 0x5, 'TSBK': 0x7,
+            'LDU2': 0xA, 'PDU': 0xC, 'TDULC': 0xF
+        }[frame.duid_name]
+        frame.is_voice = unit in ('LDU1', 'LDU2')
+        frame.is_tsbk = unit == 'TSDU'
+        frame.is_data = unit == 'PDU'
+
+        if unit in ('HDU', 'TDU', 'TDULC'):
+            self._call_algorithm = None
+        elif frame.is_voice and \
+                self._call_algorithm not in (None, 0x00, 0x80):
+            # 0x80 (or 0x00) means unencrypted
+            frame.encryption_algo = self._call_algorithm
+            frame.is_encrypted = True
+
+        self._process_frame(frame)
 
     def _process_frame(self, frame):
         """
