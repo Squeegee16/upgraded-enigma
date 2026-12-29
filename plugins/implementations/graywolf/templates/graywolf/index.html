@@ -285,19 +285,5 @@ $(document).ready(function() {
     const container = document.getElementById('log-container');
     if (container) container.scrollTop = container.scrollHeight;
 });
-// Register navigation warning for devices used by DMR
-$(document).ready(function() {
-    registerDeviceNavigationGuard(
-        'DMR',
-        ['sdr', 'radio']  // devices this plugin uses
-    );
-});
-    // Register navigation warning for devices used by DMR
-$(document).ready(function() {
-    registerDeviceNavigationGuard(
-        'GrayWolf',
-        ['sdr', 'radio']  // devices this plugin uses
-    );
-});
 </script>
 {% endblock %}

@@ -42,7 +42,7 @@ class RTLSDRDevice(BaseDevice):
 
         try:
             result = subprocess.run(
-                ['rtl_test', '-t'],
+                ['rtl_test', '-d', str(self.device_index), '-t'],
                 capture_output=True,
                 # FIX: Use errors='replace' to handle
                 # non-UTF-8 bytes in rtl_test output
@@ -169,13 +169,16 @@ class RTLSDRDevice(BaseDevice):
             import numpy as np
             
             # Use rtl_sdr to capture samples
-            freq_hz = int(self.frequency * 1_000_000)
+            freq_hz = round(self.frequency * 1_000_000)
             
+            # One sample extra: rtl_sdr does not stop if the
+            # number fills its last block exactly
             cmd = [
                 'rtl_sdr',
+                '-d', str(self.device_index),
                 '-f', str(freq_hz),
                 '-s', str(self.sample_rate),
-                '-n', str(num_samples * 2),  # IQ = 2 samples per point
+                '-n', str(num_samples + 1),
                 '-g', str(self.gain),
                 '-'  # Output to stdout
             ]
@@ -188,11 +191,13 @@ class RTLSDRDevice(BaseDevice):
             
             if result.returncode == 0:
                 # Convert bytes to IQ samples
-                samples = np.frombuffer(result.stdout, dtype=np.uint8)
+                samples = np.frombuffer(
+                    result.stdout, dtype=np.uint8
+                )[:num_samples * 2]
                 # Convert to complex (I + jQ)
                 iq = samples[::2] + 1j * samples[1::2]
                 # Normalize to -1 to 1
-                iq = (iq - 127.5) / 127.5
+                iq = (iq - (127.5 + 127.5j)) / 127.5
                 return iq
             
             return None

@@ -38,6 +38,13 @@ from datetime import datetime
 
 from plugins.implementations.qsstv.image_monitor import QSStvImageMonitor
 
+# Pillow is optional: without it, images are not resized
+try:
+    from PIL import Image as PILImage
+    PILLOW_AVAILABLE = True
+except ImportError:
+    PILLOW_AVAILABLE = False
+
 
 class QSStvManager:
     """
