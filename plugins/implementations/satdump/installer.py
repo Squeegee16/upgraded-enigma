@@ -20,7 +20,9 @@ Installation Method:
         satdump_1.2.2_arm64.deb
 
     AMD64 (x86_64 PC/server):
-        satdump_1.2.2_amd64.deb
+        satdump_1.2.2_ubuntu_22.04_amd64.deb
+        (also runs on Debian 12 with a libtiff.so.5 link,
+        see the Dockerfile)
 
     .deb Installation Process:
         1. Detect system architecture (arm64 / amd64)
@@ -43,7 +45,7 @@ Docker Notes:
 
     Add to Dockerfile (AMD64):
         RUN curl -fsSL -o /tmp/satdump.deb \\
-            https://github.com/SatDump/SatDump/releases/download/1.2.2/satdump_1.2.2_amd64.deb && \\
+            https://github.com/SatDump/SatDump/releases/download/1.2.2/satdump_1.2.2_ubuntu_22.04_amd64.deb && \\
             dpkg -i /tmp/satdump.deb || \\
             apt-get install -f -y && \\
             rm /tmp/satdump.deb
@@ -174,11 +176,11 @@ SATDUMP_DEB_URLS = {
     ),
     'x86_64': (
         f'{SATDUMP_RELEASE_BASE}'
-        f'satdump_{SATDUMP_VERSION}_amd64.deb'
+        f'satdump_{SATDUMP_VERSION}_ubuntu_22.04_amd64.deb'
     ),
     'amd64': (
         f'{SATDUMP_RELEASE_BASE}'
-        f'satdump_{SATDUMP_VERSION}_amd64.deb'
+        f'satdump_{SATDUMP_VERSION}_ubuntu_22.04_amd64.deb'
     ),
 }
 

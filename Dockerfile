@@ -323,27 +323,33 @@ RUN apt-get update && \
 
 # ============================================================
 # Install SatDump from official .deb (v1.2.2)
-# Detect architecture and use correct binary
+# arm64: built for Debian bookworm, installs as is.
+# amd64: only Ubuntu builds exist. The 22.04 one matches
+# bookworm except that it wants libtiff.so.5; the functions it
+# uses are unchanged in libtiff.so.6, so a link is enough.
+# The ldd check fails the build if any library is missing.
 # ============================================================
 RUN set -eux; \
-    apt-get update; \
-    apt-get install -y --no-install-recommends curl ca-certificates; \
     ARCH=$(dpkg --print-architecture); \
     case "${ARCH}" in \
-        arm64|aarch64) DEB_URL="https://github.com/SatDump/SatDump/releases/download/1.2.2/satdump_1.2.2_arm64.deb" ;; \
-        amd64|x86_64) DEB_URL="https://github.com/SatDump/SatDump/releases/download/1.2.2/satdump_1.2.2_amd64.deb" ;; \
-        *) echo "[BUILDER] WARNING: No SatDump for ${ARCH}"; DEB_URL="" ;; \
+        arm64) DEB="satdump_1.2.2_arm64.deb" ;; \
+        amd64) DEB="satdump_1.2.2_ubuntu_22.04_amd64.deb" ;; \
+        *) echo "[BUILDER] WARNING: No SatDump for ${ARCH}"; exit 0 ;; \
     esac; \
-    if [ -n "${DEB_URL}" ]; then \
-        curl -fsSL -o /tmp/satdump.deb "${DEB_URL}" || { echo "[BUILDER] INFO: SatDump download failed"; DEB_URL=""; }; \
+    curl -fsSL --retry 3 -o /tmp/satdump.deb \
+        "https://github.com/SatDump/SatDump/releases/download/1.2.2/${DEB}"; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+        ocl-icd-libopencl1 libtiff6 libcurl4 libgomp1 \
+        /tmp/satdump.deb; \
+    if [ "${ARCH}" = "amd64" ]; then \
+        ln -s libtiff.so.6 /usr/lib/x86_64-linux-gnu/libtiff.so.5; \
     fi; \
-    if [ -n "${DEB_URL}" ] && [ -f /tmp/satdump.deb ]; then \
-        dpkg -i /tmp/satdump.deb || apt-get install -f -y || echo "[BUILDER] INFO: SatDump install failed"; \
-        rm -f /tmp/satdump.deb; \
-    else \
-        echo "[BUILDER] INFO: SatDump skipped for ${ARCH}"; \
-    fi; \
-    rm -rf /var/lib/apt/lists/*
+    ldconfig; \
+    ldd -r /usr/bin/satdump > /tmp/satdump.ldd 2>&1; \
+    if grep -E "not found|undefined symbol" /tmp/satdump.ldd; then exit 1; fi; \
+    rm -rf /tmp/satdump.deb /tmp/satdump.ldd /var/lib/apt/lists/*; \
+    echo "[BUILDER] === SatDump installed ==="
 
 # ============================================================
 # WSJTX
@@ -386,6 +392,32 @@ RUN set -eux; \
     cd /; \
     rm -rf /tmp/op25; \
     echo "[BUILDER] === P25 decoder build complete ==="
+
+# ============================================================
+# DSD (Digital Speech Decoder) and mbelib from source
+# Used by the DMR plugin. Not packaged in Debian.
+# ============================================================
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+        libitpp-dev libsndfile1-dev; \
+    for SRC in \
+        mbelib:9a04ed5c78176a9965f3d43f7aa1b1f5330e771f \
+        dsd:59423fa46be8b41ef0bd2f3d2b45590600be29f0; \
+    do \
+        NAME="${SRC%%:*}"; \
+        git clone "https://github.com/szechyjs/${NAME}.git" "/tmp/${NAME}"; \
+        git -C "/tmp/${NAME}" checkout -q "${SRC#*:}"; \
+        cmake -S "/tmp/${NAME}" -B "/tmp/${NAME}/build" \
+            -DCMAKE_BUILD_TYPE=Release; \
+        make -C "/tmp/${NAME}/build" -j$(nproc); \
+        make -C "/tmp/${NAME}/build" install; \
+        ldconfig; \
+        rm -rf "/tmp/${NAME}"; \
+    done; \
+    dsd -h > /dev/null; \
+    rm -rf /var/lib/apt/lists/*; \
+    echo "[BUILDER] === DSD build complete ==="
 
 # ============================================================
 # ALL APT INSTALLS ARE NOW COMPLETE

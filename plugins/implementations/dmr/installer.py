@@ -243,8 +243,8 @@ class DMRInstaller(BaseInstaller):
             )
             if self.in_docker:
                 print(
-                    "[DMR] Add to Dockerfile: "
-                    "apt-get install -y dsd"
+                    "[DMR] The Dockerfile builds dsd from "
+                    "source - rebuild the image"
                 )
 
         self.write_marker(

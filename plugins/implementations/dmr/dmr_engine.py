@@ -268,13 +268,40 @@ class DMREngine:
             self._running = False
             return False, msg
 
+    def _build_decoder_command(self):
+        """
+        Build the decoder command line.
+
+        Input is raw 48 kHz 16-bit mono audio on stdin.
+        Frame info is printed on stdout, so dsd must not be
+        given -q, which hides it.
+
+        Returns:
+            list: Command and arguments
+        """
+        cmd = [
+            self._decoder_path,
+            '-fr',          # DMR only (-fd is D-STAR)
+            '-i', '-',      # stdin
+            '-o', '-',      # same as input: no output device
+            '-n',           # no audio output
+        ]
+
+        # dsd never flushes stdout, so without line buffering
+        # frames arrive in delayed blocks when piped
+        stdbuf = shutil.which('stdbuf')
+        if stdbuf:
+            cmd = [stdbuf, '-oL'] + cmd
+
+        return cmd
+
     def _start_sdr_pipeline(self):
         """
         Start RTL-SDR -> decoder pipeline.
 
         Pipes rtl_fm into dsd for DMR decode:
-            rtl_fm -f <freq> -M fm -s 22050 -g <gain> -r 22050
-                | dsd -i - -o /dev/dsp
+            rtl_fm -f <freq> -M fm -s 48000 -g <gain>
+                | dsd -fr -i - -o - -n
 
         Returns:
             tuple: (success: bool, message: str)
@@ -317,31 +344,19 @@ class DMREngine:
 
             try:
                 # Build rtl_fm command
-                # DMR uses FM demodulation at 22050 Hz
+                # DSD expects 48 kHz 16-bit mono on stdin
                 rtl_cmd = [
                     rtl_fm,
                     '-f', str(freq_hz),
                     '-M', 'fm',
-                    '-s', '22050',
+                    '-s', '48000',
                     '-g', str(gain),
-                    '-r', '22050',
                     '-d', str(device),
                     '-'
                 ]
 
                 # Build dsd decoder command
-                dsd_cmd = [
-                    self._decoder_path,
-                    '-f', 'd',      # DMR format
-                    '-i', '-',      # stdin
-                    '-o', '-',      # stdout
-                    '-n',           # no audio
-                    '-q',           # quiet
-                ]
-
-                # Add color code filter if supported
-                if self._decoder_name == 'dsd':
-                    pass  # DSD auto-detects
+                dsd_cmd = self._build_decoder_command()
 
                 # Start rtl_fm
                 self._rtlsdr_process = subprocess.Popen(
@@ -355,7 +370,7 @@ class DMREngine:
                     dsd_cmd,
                     stdin=self._rtlsdr_process.stdout,
                     stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
                     text=True,
                     bufsize=1
                 )
@@ -403,13 +418,7 @@ class DMREngine:
             )
 
             # Build dsd command for audio input
-            dsd_cmd = [
-                self._decoder_path,
-                '-f', 'd',     # DMR
-                '-i', '-',     # stdin (audio)
-                '-o', '-',     # stdout
-                '-n',          # no audio output
-            ]
+            dsd_cmd = self._build_decoder_command()
 
             if audio_device:
                 # Capture from specific device
@@ -420,6 +429,7 @@ class DMREngine:
                     '-r', '48000',
                     '-f', 'S16_LE',
                     '-c', '1',
+                    '-t', 'raw',
                     '-'
                 ]
 
@@ -433,7 +443,7 @@ class DMREngine:
                     dsd_cmd,
                     stdin=self._rtlsdr_process.stdout,
                     stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
                     text=True,
                     bufsize=1
                 )
@@ -629,6 +639,20 @@ class DMREngine:
         if ts_match:
             frame.timeslot = int(ts_match.group(1))
 
+        # DSD marks the active slot with brackets, from 0:
+        # "[SLOT0]  slot1 " is timeslot 1
+        slot_match = re.search(
+            r'\[SLOT([01])\]', line_upper
+        )
+        if slot_match:
+            frame.timeslot = int(slot_match.group(1)) + 1
+
+        # DSD prints "TLC" for the end-of-call burst
+        is_dsd_end = (
+            line_upper.startswith('SYNC:') and
+            re.search(r'\bTLC\b', line_upper) is not None
+        )
+
         # Talk group
         tg_match = re.search(
             r'TG[:\s](\d+)', line
@@ -653,7 +677,10 @@ class DMREngine:
             frame.call_type = 1
 
         # Frame type
-        if 'VOICE' in line_upper:
+        if is_dsd_end:
+            frame.is_end = True
+            frame.burst_type = 'Terminator'
+        elif 'VOICE' in line_upper:
             frame.is_voice = True
             frame.burst_type = 'Voice'
         elif 'DATA' in line_upper:
@@ -678,7 +705,8 @@ class DMREngine:
         # Only process if we got meaningful data
         if (frame.source_id or
                 frame.destination_id or
-                frame.is_voice):
+                frame.is_voice or
+                is_dsd_end):
             self._process_frame(frame)
         else:
             # Log raw output for debugging
