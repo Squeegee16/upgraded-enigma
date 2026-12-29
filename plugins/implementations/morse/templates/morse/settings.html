@@ -359,6 +359,12 @@
                         {{ "%.3f"|format(
                            receiver_status.get(
                                'frequency', 7.030)) }} MHz
+                        {% if receiver_status.get('direct_sampling') %}
+                        <br>
+                        <small class="text-muted">
+                            Direct sampling
+                        </small>
+                        {% endif %}
                     </dd>
                 </dl>
             </div>
