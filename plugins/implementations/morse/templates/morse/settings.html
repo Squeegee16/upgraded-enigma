@@ -357,9 +357,8 @@
                     <dt class="col-5">Frequency:</dt>
                     <dd class="col-7">
                         {{ "%.3f"|format(
-                           (receiver_status.get(
-                               'frequency', 7030000)
-                           ) / 1e6) }} MHz
+                           receiver_status.get(
+                               'frequency', 7.030)) }} MHz
                     </dd>
                 </dl>
             </div>

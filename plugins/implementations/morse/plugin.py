@@ -385,12 +385,15 @@ class MorsePlugin(BasePlugin):
 
                     # Update receiver frequency
                     if self.receiver:
-                        freq_hz = int(
-                            new_config[
-                                'center_frequency_mhz'
-                            ] * 1e6
+                        success, message = (
+                            self.receiver.set_frequency(
+                                new_config[
+                                    'center_frequency_mhz'
+                                ]
+                            )
                         )
-                        self.receiver.set_frequency(freq_hz)
+                        if not success:
+                            flash(message, 'warning')
 
                     flash('Settings saved!', 'success')
                     return redirect(
@@ -613,19 +616,23 @@ class MorsePlugin(BasePlugin):
                         'error': 'frequency_mhz required'
                     }), 400
 
-                freq_hz = int(float(freq_mhz) * 1e6)
+                freq_mhz = float(freq_mhz)
 
+                success, message = True, ''
                 if self.receiver:
-                    self.receiver.set_frequency(freq_hz)
+                    success, message = (
+                        self.receiver.set_frequency(freq_mhz)
+                    )
 
                 self._save_config(
-                    {'center_frequency_mhz': float(freq_mhz)}
+                    {'center_frequency_mhz': freq_mhz}
                 )
 
                 return jsonify({
-                    'success': True,
-                    'frequency_mhz': float(freq_mhz),
-                    'frequency_hz': freq_hz,
+                    'success': success,
+                    'error': None if success else message,
+                    'frequency_mhz': freq_mhz,
+                    'frequency_hz': round(freq_mhz * 1e6),
                 })
             except Exception as e:
                 return jsonify({
