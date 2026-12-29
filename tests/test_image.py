@@ -17,6 +17,7 @@ def run(*command):
 @pytest.mark.parametrize('command', [
     ['dsd', '-h'], ['rtl_fm', '-h'], ['rtl_test', '-h'],
     ['satdump'], ['rigctl', '--version'], ['stdbuf', '--version'],
+    ['pat', 'version'], ['graywolf', 'version'], ['graywolf-modem', '--version'],
 ], ids=lambda command: command[0])
 def test_program_starts(command):
     assert shutil.which(command[0]), f'{command[0]} is not installed'

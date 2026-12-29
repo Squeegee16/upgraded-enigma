@@ -362,10 +362,43 @@ RUN apt-get update && \
     rm -rf /var/lib/apt/lists/*
 
 # ============================================================
-# Pat for Winlink
+# Pat (Winlink plugin) and GrayWolf, from their official releases
+# In /usr/local/bin the plugins find them, so the first start
+# doesn't need the internet. The checksums are SHA-256, from the
+# release pages. Change them together with the version.
 # ============================================================
-RUN /usr/local/go/bin/go install github.com/la5nta/pat@latest \
-    || echo "[BUILDER] INFO: pat install failed - skipping"
+ARG PAT_VERSION=1.1.0
+ARG GRAYWOLF_VERSION=0.14.14
+RUN set -eux; \
+    ARCH=$(dpkg --print-architecture); \
+    case "${ARCH}" in \
+        amd64) \
+            GW_ARCH=x86_64; \
+            PAT_SUM=0154a384b251be7ea31ddcbaed13ccf1cd3732a29392e883970b7b3e4340755a; \
+            GW_SUM=9d8c47cec2660da52b01fed5686cb1dd4f5d3bb12e63bf07e100c1d3f8821542 ;; \
+        arm64) \
+            GW_ARCH=arm64; \
+            PAT_SUM=c41f4439cc54246fad161ff020ca110f9927c1e5448477d5dffe97a0d4016c9a; \
+            GW_SUM=e4cf639bd0e9bbddef16ec6d5175416b3ccf74cb2d84a84d52499c9000da52c5 ;; \
+        *) echo "[BUILDER] WARNING: No Pat or GrayWolf for ${ARCH}"; exit 0 ;; \
+    esac; \
+    mkdir /tmp/programs; \
+    cd /tmp/programs; \
+    curl -fsSL --retry 3 -o pat.tar.gz \
+        "https://github.com/la5nta/pat/releases/download/v${PAT_VERSION}/pat_${PAT_VERSION}_linux_${ARCH}.tar.gz"; \
+    curl -fsSL --retry 3 -o graywolf.tar.gz \
+        "https://github.com/chrissnell/graywolf/releases/download/v${GRAYWOLF_VERSION}/graywolf_${GRAYWOLF_VERSION}_linux_${GW_ARCH}.tar.gz"; \
+    echo "${PAT_SUM}  pat.tar.gz" | sha256sum -c -; \
+    echo "${GW_SUM}  graywolf.tar.gz" | sha256sum -c -; \
+    tar -xzf pat.tar.gz; \
+    tar -xzf graywolf.tar.gz; \
+    find . -type f \( -name pat -o -name graywolf -o -name graywolf-modem \) \
+        -exec install -m 755 -t /usr/local/bin {} +; \
+    cd /; \
+    rm -rf /tmp/programs; \
+    pat version; \
+    command -v graywolf graywolf-modem; \
+    echo "[BUILDER] === Pat and GrayWolf installed ==="
 
 # ============================================================
 # Op25 P25 decoder dependencies

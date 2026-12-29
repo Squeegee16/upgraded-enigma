@@ -6,6 +6,7 @@ Start the app once with Docker, then run:
 |---|---|---|
 | `tests/run.sh` | The code, with simulated devices | 2 minutes |
 | `tests/run.sh browser` | The app in a real browser | 2 minutes |
+| `tests/run.sh offline` | The app's first start, without internet | 1 minute |
 | `tests/run.sh install` | The plugins' installers, in the app's image | 3 minutes |
 | `tests/run.sh install-debian` | The same, on a clean Debian set up as in `README.md` | 15 minutes or more |
 | `tests/run.sh hardware` | Your own radio, GPS receiver and RTL-SDR | 1 minute |
@@ -15,7 +16,7 @@ same as `tests/run.sh`.
 
 The tests run in containers of their own, on a copy of this folder.
 They don't use your database, and only `hardware` uses your devices.
-They need the internet. `browser` downloads an image of 3.4 GB the
+Except for `offline`, they need the internet. `browser` downloads an image of 3.4 GB the
 first time.
 
 Anything else on the command line goes to pytest. `IMAGE` selects an
