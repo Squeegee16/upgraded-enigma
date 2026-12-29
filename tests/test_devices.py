@@ -9,8 +9,10 @@ tests on real devices. Those marked "simulated" are then left out.
 Nothing here may transmit.
 """
 
+import inspect
 import os
 import pty
+import re
 import shutil
 import socket
 import subprocess
@@ -20,7 +22,7 @@ import time
 import numpy as np
 import pytest
 
-from conftest import TESTS, wait_until
+from conftest import ROOT, TESTS, wait_until
 from devices.gps import GPSDDevice, UARTGPSDevice
 from devices.radio import HamlibRadio
 from devices.sdr import RTLSDRDevice
@@ -58,7 +60,7 @@ def _simulated_radio():
 def radio(request):
     if 'radio' in REAL:
         radio = HamlibRadio(
-            setting('RADIO_MODEL', '1035'),
+            setting('RADIO_MODEL', '1036'),
             setting('RADIO_PORT', '/dev/ttyUSB1'),
             setting('RADIO_BAUD_RATE', '38400'))
     else:
@@ -106,8 +108,26 @@ def test_radio_mode_and_power(radio):
 
 
 @simulated
+def test_radio_default_is_the_ft891():
+    model = inspect.signature(HamlibRadio).parameters['model'].default
+    capabilities = subprocess.run(
+        ['rigctl', '-m', str(model), '--dump-caps'],
+        capture_output=True, text=True).stdout
+    assert re.search(r'^Model name:\s+FT-891$', capabilities, re.M)
+
+    settings = [
+        ('config.py', r"'RADIO_MODEL', '(\d+)'"),
+        ('.env.example', r'^RADIO_MODEL=(\d+)'),
+        ('docker-compose.yaml', r'RADIO_MODEL:-(\d+)'),
+        ('docker-compose.yaml', r'RIGCTLD_MODEL=(\d+)')]
+    for name, pattern in settings:
+        found = re.search(pattern, (ROOT / name).read_text(), re.M)
+        assert found and found[1] == str(model), name
+
+
+@simulated
 def test_radio_not_connected():
-    radio = HamlibRadio(1035, '/dev/nosuchport')
+    radio = HamlibRadio(1036, '/dev/nosuchport')
     assert not radio.connect()
     assert not radio.set_frequency(7.03)
     assert radio.get_frequency() is None

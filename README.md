@@ -346,7 +346,7 @@ These settings go in `.env`. Restart the app after changing them: `docker compos
 | `SECRET_KEY` | Created automatically | Protects logins |
 | `DATABASE_URL` | `data/db/ham_radio.db` | Database. Fixed in Docker |
 | `USE_MOCK_DEVICES` | `true` | Simulate all devices. `.env.example` has `false` |
-| `RADIO_MODEL` | `1035` | Hamlib model number. 1035 is the Yaesu FT-991 |
+| `RADIO_MODEL` | `1036` | Hamlib [model number](#radio). 1036 is the Yaesu FT-891 |
 | `RADIO_PORT`, `RADIO_BAUD_RATE` | `/dev/ttyUSB1`, `38400` | Radio's CAT port and speed |
 | `GPS_SOURCE` | `uart` | `uart` for a serial port, `gpsd` or `mock` |
 | `GPS_SERIAL_PORT`, `GPS_BAUD_RATE` | `/dev/ttyAMA0`, `9600` | GPS port and speed |

@@ -66,7 +66,7 @@ class Config:
     # -------------------------------------------------------
     # Radio Configuration (Hamlib)
     # -------------------------------------------------------
-    RADIO_MODEL = int(os.environ.get('RADIO_MODEL', '1035'))
+    RADIO_MODEL = int(os.environ.get('RADIO_MODEL', '1036'))
     RADIO_PORT = os.environ.get('RADIO_PORT', '/dev/ttyUSB1')
     RADIO_BAUD_RATE = int(os.environ.get('RADIO_BAUD_RATE', '38400'))
 

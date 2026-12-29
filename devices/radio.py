@@ -17,12 +17,12 @@ class HamlibRadio(BaseDevice):
     This class uses the rigctl command-line tool for communication.
     """
     
-    def __init__(self, model=1035, port='/dev/ttyUSB1', baudrate=38400, use_mock=False):
+    def __init__(self, model=1036, port='/dev/ttyUSB1', baudrate=38400, use_mock=False):
         """
         Initialize Hamlib radio interface.
         
         Args:
-            model: Hamlib radio model number (1035 = Yaesu FT-891)
+            model: Hamlib radio model number (1036 = Yaesu FT-891)
             port: Serial port path
             baudrate: Serial baud rate
             use_mock: Use mock device if True
@@ -236,7 +236,7 @@ def get_radio_device(config):
         HamlibRadio: Configured radio device instance
     """
     return HamlibRadio(
-        model=config.get('RADIO_MODEL', 1035),
+        model=config.get('RADIO_MODEL', 1036),
         port=config.get('RADIO_PORT', '/dev/ttyUSB1'),
         baudrate=config.get('RADIO_BAUD_RATE', 38400),
         use_mock=config.get('USE_MOCK_DEVICES', True)
