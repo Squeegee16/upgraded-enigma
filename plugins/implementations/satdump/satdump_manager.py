@@ -26,6 +26,8 @@ Reference:
 
 import os
 import json
+import re
+import shlex
 import shutil
 import threading
 import subprocess
@@ -47,6 +49,10 @@ class SatDumpManager:
     Coordinates processes, pipelines, data monitoring,
     and provides a unified interface for the plugin.
     """
+
+    # How long to wait for a new pipeline to open the SDR. The
+    # first run is slower because it downloads orbit data.
+    START_CHECK_SECONDS = 20
 
     def __init__(self, config_dir, binary_path=None):
         """
@@ -78,6 +84,7 @@ class SatDumpManager:
         # Process management
         self._ui_process = None
         self._pipeline_processes = {}  # name -> subprocess
+        self._stopping = set()  # processes asked to stop
         self._process_lock = threading.Lock()
 
         # Managers
@@ -353,73 +360,135 @@ class SatDumpManager:
             except Exception as e:
                 return False, f"[SatDump][init] Stop error: {str(e)}"
 
-    def _parse_pipeline_file(self, filepath):
+    def start_pipeline(self, pipeline_name,
+                       frequency_override=None,
+                       sdr_override=None,
+                       output_subdir=None,
+                       extra_args_str=None):
         """
-        Parse a SatDump pipeline JSON file.
+        Start live reception with a SatDump pipeline.
 
-        SatDump uses JSON5-like format with // comments.
-        Python's json module cannot parse comments so
-        we strip them before parsing.
+        Waits a few seconds so that problems such as a missing
+        or busy SDR are reported instead of a false success.
+
+        Args:
+            pipeline_name: Name of pipeline to run
+            frequency_override: Frequency in MHz
+            sdr_override: SDR source override
+            output_subdir: Subdirectory for the output
+            extra_args_str: Additional CLI arguments
+
+        Returns:
+            tuple: (success, message)
         """
-        import re
-        loaded = 0
+        pipeline = self.pipeline_manager.get_pipeline(
+            pipeline_name
+        )
+        if not pipeline:
+            return False, f"Unknown pipeline: {pipeline_name}"
+
         try:
-            with open(filepath, 'r',
-                      errors='replace') as f:
-                content = f.read()
+            extra_args = shlex.split(extra_args_str or '')
+        except ValueError as e:
+            return False, f"Invalid extra arguments: {e}"
 
-            # Remove single-line comments (// ...)
-            content = re.sub(
-                r'//[^\n]*', '', content
+        base_dir = os.path.realpath(
+            self.config.get('output_dir', self.output_dir)
+        )
+        # The data monitor reads the pipeline from this name
+        timestamp = datetime.utcnow().strftime('%Y%m%d_%H%M%S')
+        output_dir = os.path.realpath(os.path.join(
+            base_dir,
+            (output_subdir or '').strip(),
+            f"{timestamp}_{pipeline['id']}"
+        ))
+        if os.path.commonpath([base_dir, output_dir]) != base_dir:
+            return False, (
+                "Output subdirectory must be inside the "
+                "output directory"
             )
 
-            # Remove trailing commas before } or ]
-            content = re.sub(
-                r',\s*([}\]])', r'\1', content
+        cmd = self.pipeline_manager.build_command(
+            pipeline_name=pipeline_name,
+            output_dir=output_dir,
+            source_override=sdr_override,
+            frequency_override=(
+                frequency_override * 1e6
+                if frequency_override else None
+            ),
+            extra_args=extra_args,
+            config=self.config
+        )
+        if not cmd:
+            return False, "Failed to build pipeline command"
+
+        with self._process_lock:
+            running = self._pipeline_processes.get(pipeline_name)
+            if running and running.poll() is None:
+                return False, (
+                    f"Pipeline {pipeline_name} already running"
+                )
+
+            try:
+                os.makedirs(output_dir, exist_ok=True)
+                self._add_log(f"Command: {shlex.join(cmd)}")
+                proc = subprocess.Popen(
+                    cmd,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    errors='replace'
+                )
+            except OSError as e:
+                self._add_log(
+                    f"Pipeline start error: {e}", 'error'
+                )
+                return False, str(e)
+
+            self._pipeline_processes[pipeline_name] = proc
+
+        errors = []
+        receiving = threading.Event()
+        monitor = self._monitor_pipeline(
+            pipeline_name, proc, errors, receiving,
+            satellite=pipeline['satellite']
+        )
+
+        deadline = time.monotonic() + self.START_CHECK_SECONDS
+        while proc.poll() is None:
+            if receiving.wait(timeout=0.2):
+                return True, (
+                    f"{pipeline_name} (PID: {proc.pid})"
+                )
+            if time.monotonic() > deadline:
+                return True, (
+                    f"{pipeline_name} (PID: {proc.pid}), but it "
+                    f"has not opened the SDR yet. Check the log"
+                )
+
+        if proc.returncode == 0:
+            return True, f"{pipeline_name} (already finished)"
+
+        monitor.join(timeout=2)
+        reason = errors[-1] if errors else (
+            f"SatDump exited with code {proc.returncode}, "
+            f"see the log"
+        )
+        if 'Could not find a handler' in reason:
+            reason = (
+                "SDR not found. Check that it is connected and "
+                "matches the SDR source in the settings"
             )
+        return False, reason
 
-            data = json.loads(content)
-
-            if isinstance(data, dict):
-                pipelines = [data]
-            elif isinstance(data, list):
-                pipelines = data
-            else:
-                return 0
-
-            for pipeline in pipelines:
-                name = pipeline.get('name', '')
-                pipeline_id = pipeline.get('id', '')
-                if name and pipeline_id:
-                    self._dynamic_pipelines[name] = {
-                        'id': pipeline_id,
-                        'frequency': pipeline.get(
-                            'frequency', 137e6
-                        ),
-                        'samplerate': pipeline.get(
-                            'samplerate', 2.048e6
-                        ),
-                        'satellite': pipeline.get(
-                            'name', 'Unknown'
-                        ),
-                        'description': pipeline.get(
-                            'description', ''
-                        ),
-                        'products': [],
-                        'source_type': 'rtlsdr',
-                        'from_satdump': True
-                    }
-                    loaded += 1
-
-        except Exception:
-            # Silent — malformed pipeline files are common
-            pass
-
-        return loaded
-        
     def stop_pipeline(self, pipeline_name):
         """
         Stop a running pipeline.
+
+        SatDump finishes processing the images after it is
+        asked to stop, which can take minutes, so this does not
+        wait. A second call ends it immediately.
 
         Args:
             pipeline_name: Name of pipeline to stop
@@ -428,38 +497,49 @@ class SatDumpManager:
             tuple: (success, message)
         """
         proc = self._pipeline_processes.get(pipeline_name)
-        if not proc:
+        if not proc or proc.poll() is not None:
             return False, f"Pipeline {pipeline_name} not running"
 
-        try:
-            if proc.poll() is None:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.wait()
+        if proc in self._stopping:
+            proc.kill()
+            message = f"{pipeline_name} ended without finishing"
+        else:
+            self._stopping.add(proc)
+            proc.terminate()
+            message = (
+                f"{pipeline_name} is stopping and processing its "
+                f"images. Stop again to end it now"
+            )
 
-            del self._pipeline_processes[pipeline_name]
+        self._add_log(message)
+        return True, message
 
-            if pipeline_name in self._status['active_pipelines']:
-                self._status['active_pipelines'].remove(
-                    pipeline_name
+    def stop_all_pipelines(self, timeout=10):
+        """
+        Stop all running pipelines and wait for them to exit.
+
+        Args:
+            timeout: Seconds to wait before ending them
+        """
+        procs = [
+            p for p in list(self._pipeline_processes.values())
+            if p.poll() is None
+        ]
+        for proc in procs:
+            proc.terminate()
+
+        deadline = time.monotonic() + timeout
+        for proc in procs:
+            try:
+                proc.wait(
+                    timeout=max(0, deadline - time.monotonic())
                 )
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
 
-            self._add_log(f"[SatDump][init] Pipeline stopped: {pipeline_name}")
-            return True, f"[SatDump][init] Pipeline {pipeline_name} stopped"
-
-        except Exception as e:
-            return False, f"[SatDump][init] Stop error: {str(e)}"
-
-    def stop_all_pipelines(self):
-        """Stop all running pipelines."""
-        names = list(self._pipeline_processes.keys())
-        for name in names:
-            self.stop_pipeline(name)
-
-    def _monitor_pipeline(self, name, proc):
+    def _monitor_pipeline(self, name, proc, errors,
+                          receiving, satellite):
         """
         Monitor pipeline process output.
 
@@ -469,36 +549,63 @@ class SatDumpManager:
         Args:
             name: Pipeline name
             proc: Subprocess instance
-        """
-        def monitor():
-            if not proc.stdout:
-                return
+            errors: List that receives SatDump's error messages
+            receiving: Event set once the SDR is streaming
+            satellite: Satellite name for the pass history
 
+        Returns:
+            threading.Thread: The monitor thread
+        """
+        started = datetime.utcnow().isoformat()
+
+        def monitor():
             try:
                 for line in iter(proc.stdout.readline, ''):
                     if not line:
                         break
-                    line = line.strip()
-                    if line:
-                        self._add_log(f"[{name}] {line}")
+                    # Remove terminal colours
+                    line = re.sub(
+                        r'\x1b\[[0-9;]*m', '', line
+                    ).strip()
+                    if not line:
+                        continue
 
-            except Exception:
-                pass
+                    # Logged once the SDR is open and streaming
+                    if '(I) Module ' in line:
+                        receiving.set()
+
+                    # "[time] (E) message": E error, C critical
+                    error = re.search(r'\((?:E|C)\) (.*)', line)
+                    if error and 'Error loading /' not in line \
+                            and 'updating TLE' not in line:
+                        errors.append(error.group(1))
+                    self._add_log(
+                        f"[{name}] {line}",
+                        'error' if error else 'info'
+                    )
+
+            except Exception as e:
+                self._add_log(
+                    f"[{name}] Log reader error: {e}", 'error'
+                )
 
             # Pipeline ended
-            if name in self._pipeline_processes:
+            code = proc.wait()
+            self._stopping.discard(proc)
+            if self._pipeline_processes.get(name) is proc:
                 del self._pipeline_processes[name]
 
-            if name in self._status['active_pipelines']:
-                self._status['active_pipelines'].remove(name)
-
             self._add_log(
-                f"[SatDump][init] Pipeline completed: {name}", 'info'
+                f"Pipeline ended: {name} (exit code {code})",
+                'info' if code == 0 else 'error'
             )
 
-            # Complete pass in monitor
-            if self._data_monitor:
-                self._data_monitor.complete_pass()
+            if receiving.is_set() and self._data_monitor:
+                self._data_monitor.record_pass({
+                    'satellite': satellite,
+                    'start_time': started,
+                    'end_time': datetime.utcnow().isoformat()
+                })
 
         thread = threading.Thread(
             target=monitor,
@@ -506,6 +613,7 @@ class SatDumpManager:
             name=f'satdump-pipeline-{name}'
         )
         thread.start()
+        return thread
 
     def _start_ui_monitor(self):
         """Monitor SatDump UI process output."""
@@ -555,7 +663,7 @@ class SatDumpManager:
         # Check pipeline processes
         active = [
             name for name, proc in
-            self._pipeline_processes.items()
+            list(self._pipeline_processes.items())
             if proc.poll() is None
         ]
         self._status['active_pipelines'] = active
@@ -608,7 +716,7 @@ class SatDumpManager:
             list: Active pipeline information
         """
         active = []
-        for name, proc in self._pipeline_processes.items():
+        for name, proc in list(self._pipeline_processes.items()):
             if proc.poll() is None:
                 pipeline_info = (
                     self.pipeline_manager.get_pipeline(name)
