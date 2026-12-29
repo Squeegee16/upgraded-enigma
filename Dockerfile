@@ -55,7 +55,7 @@ RUN set -eux; \
     /opt/venv/bin/pip install --upgrade pip; \
     echo "=== Installing setuptools first ==="; \
     /opt/venv/bin/pip install \
-        "setuptools>=68.0.0" \
+        "setuptools>=68.0.0,<81" \
         "wheel>=0.41.0"; \
     echo "=== Installing requirements (non-audio) ==="; \
     # Install everything except pyaudio first
@@ -71,7 +71,7 @@ RUN set -eux; \
         }; \
     echo "=== Reinstalling setuptools after requirements ==="; \
     /opt/venv/bin/pip install \
-        "setuptools>=68.0.0" \
+        "setuptools>=68.0.0,<81" \
         "wheel>=0.41.0" \
         --force-reinstall; \
     echo "=== Installed packages ==="; \
@@ -571,7 +571,7 @@ RUN chmod -R a+rX /opt/venv
 RUN set -eux; \
     echo "=== Reinstalling setuptools in runtime venv ==="; \
     /opt/venv/bin/pip install --upgrade \
-        "setuptools>=68.0.0" \
+        "setuptools>=68.0.0,<81" \
         "wheel>=0.41.0" \
         --force-reinstall; \
     /opt/venv/bin/python -c \
@@ -650,7 +650,7 @@ EXPOSE 5000
 HEALTHCHECK \
     --interval=30s \
     --timeout=10s \
-    --start-period=60s \
+    --start-period=300s \
     --retries=3 \
     CMD ["/opt/venv/bin/python", "/app/healthcheck.py"]
 
