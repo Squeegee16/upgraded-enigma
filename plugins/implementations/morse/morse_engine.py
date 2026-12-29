@@ -9,9 +9,9 @@ Encoding:
     data for the web audio API sidetone generator.
 
 Decoding:
-    Goertzel algorithm detects a specific tone frequency
-    in audio samples. Timing analysis converts on/off
-    durations to dots, dashes, and word spaces.
+    CWDetector reports when the received tone starts and
+    stops. Timing analysis converts the durations to dots,
+    dashes, and word spaces, and follows the sender's speed.
 
 Timing:
     All timing is relative to the dot duration.
@@ -73,7 +73,6 @@ class MorseEngine:
 
     Provides:
         - Text to morse timing sequences for Web Audio
-        - Goertzel tone detection from SDR audio
         - Timing analysis for decode
         - Real-time decode buffer management
     """
@@ -98,11 +97,18 @@ class MorseEngine:
         self._decoded_text = []
         self._decode_lock = threading.Lock()
 
-        # Current symbol being decoded
-        self._current_symbol = ''
+        # Tone being received
         self._last_tone_time = None
         self._tone_on = False
         self._tone_start = None
+
+        # Elements of the current character, in milliseconds
+        self._current_marks = []
+
+        # Speed of the received signal. Operators rarely send at
+        # exactly the set speed, so it is measured.
+        self._recent_marks = deque(maxlen=12)
+        self._rx_dot_ms = None
 
         # Decode queue for background processing
         self._symbol_queue = queue.Queue()
@@ -163,6 +169,8 @@ class MorseEngine:
             wpm: New WPM value (1-60)
         """
         self.wpm = max(1, min(60, int(wpm)))
+        self._recent_marks.clear()
+        self._rx_dot_ms = None
 
     def set_tone(self, hz):
         """
@@ -301,18 +309,45 @@ class MorseEngine:
             self._tone_start = timestamp_ms
 
         else:
-            # Tone ended — classify as dot or dash
-            if self._tone_start is not None:
+            # Tone ended. It is judged as a dot or a dash once the
+            # character is complete and the speed is known better.
+            if self._tone_on and self._tone_start is not None:
                 duration = timestamp_ms - self._tone_start
-                self._tone_on = False
-
-                # Classify element
-                if duration < self.dot_ms * 2:
-                    self._current_symbol += '.'
-                else:
-                    self._current_symbol += '-'
-
+                self._current_marks.append(duration)
+                self._measure_speed(duration)
                 self._last_tone_time = timestamp_ms
+            self._tone_on = False
+
+    @property
+    def rx_dot_ms(self):
+        """Dot duration of the received signal."""
+        return self._rx_dot_ms or self.dot_ms
+
+    def _measure_speed(self, duration_ms):
+        """
+        Update the receive speed from the latest elements.
+
+        Dots and dashes form two groups, with dashes about three
+        times as long. Without both, the speed is left as it is.
+
+        Args:
+            duration_ms: Duration of the latest element
+        """
+        self._recent_marks.append(duration_ms)
+        marks = sorted(self._recent_marks)
+        if len(marks) < 2 or marks[0] <= 0:
+            return
+
+        ratios = [b / a for a, b in zip(marks, marks[1:])]
+        split = ratios.index(max(ratios)) + 1
+        dots, dashes = marks[:split], marks[split:]
+        ratio = (
+            (sum(dashes) / len(dashes)) / (sum(dots) / len(dots))
+        )
+        if max(ratios) > 1.5 and 2 <= ratio <= 4.5:
+            self._rx_dot_ms = (
+                (sum(dots) + sum(dashes) / 3) / len(marks)
+            )
 
     def process_silence(self, duration_ms):
         """
@@ -324,23 +359,22 @@ class MorseEngine:
         Args:
             duration_ms: Duration of current silence
         """
-        if not self._current_symbol:
-            # No symbol being decoded
-            if duration_ms > self.word_space_ms * 0.8:
-                # Word space
-                with self._decode_lock:
-                    self._decoded_text.append(' ')
-            return
+        dot_ms = self.rx_dot_ms
 
-        if duration_ms > self.inter_char_ms * 0.7:
-            # Inter-character silence — decode the symbol
-            symbol = self._current_symbol
-            self._current_symbol = ''
+        # Gaps are 1 dot in a character, 3 between characters
+        # and 7 between words
+        if self._current_marks and duration_ms > dot_ms * 2:
+            symbol = ''.join(
+                '.' if mark < dot_ms * 2 else '-'
+                for mark in self._current_marks
+            )
+            self._current_marks = []
 
             char = MORSE_REVERSE.get(symbol, '?')
 
             with self._decode_lock:
                 self._decoded_text.append(char)
+                del self._decoded_text[:-2000]
                 self._decode_buffer.appendleft({
                     'timestamp': (
                         datetime.utcnow().isoformat()
@@ -355,6 +389,18 @@ class MorseEngine:
                     cb(char, symbol)
                 except Exception:
                     pass
+
+        word_dot_ms = dot_ms
+        if self.farnsworth_wpm and \
+                self.farnsworth_wpm < self.wpm:
+            word_dot_ms = 1200 / self.farnsworth_wpm
+
+        if duration_ms > word_dot_ms * 5:
+            with self._decode_lock:
+                # One space, however long the silence lasts
+                if self._decoded_text and \
+                        self._decoded_text[-1] != ' ':
+                    self._decoded_text.append(' ')
 
     def get_decoded_text(self, limit=200):
         """
@@ -386,7 +432,7 @@ class MorseEngine:
         with self._decode_lock:
             self._decoded_text.clear()
             self._decode_buffer.clear()
-            self._current_symbol = ''
+            self._current_marks = []
 
     def register_decode_callback(self, callback):
         """
@@ -396,79 +442,6 @@ class MorseEngine:
             callback: Function(char, symbol) called on decode
         """
         self._decode_callbacks.append(callback)
-
-    # ----------------------------------------------------------
-    # Goertzel tone detection
-    # ----------------------------------------------------------
-
-    @staticmethod
-    def goertzel(samples, target_freq, sample_rate):
-        """
-        Goertzel algorithm for efficient single-frequency
-        tone detection in audio samples.
-
-        More efficient than FFT when only one frequency
-        needs to be detected, as is the case for CW decode.
-
-        Args:
-            samples: Array of audio samples (float -1 to 1)
-            target_freq: Tone frequency to detect (Hz)
-            sample_rate: Audio sample rate (Hz)
-
-        Returns:
-            float: Power at the target frequency (0.0 to 1.0)
-        """
-        try:
-            import numpy as np
-
-            n = len(samples)
-            if n == 0:
-                return 0.0
-
-            k = int(0.5 + n * target_freq / sample_rate)
-            omega = 2.0 * math.pi * k / n
-            coeff = 2.0 * math.cos(omega)
-
-            s_prev = 0.0
-            s_prev2 = 0.0
-
-            for sample in samples:
-                s = float(sample) + coeff * s_prev - s_prev2
-                s_prev2 = s_prev
-                s_prev = s
-
-            power = (
-                s_prev2 * s_prev2 +
-                s_prev * s_prev -
-                coeff * s_prev * s_prev2
-            )
-
-            # Normalise by number of samples
-            return power / (n * n)
-
-        except ImportError:
-            return 0.0
-
-    def detect_tone_in_samples(self, samples, sample_rate,
-                                threshold=0.01):
-        """
-        Detect whether the morse tone is present in samples.
-
-        Uses the Goertzel algorithm for efficient single-
-        frequency detection.
-
-        Args:
-            samples: Audio sample array
-            sample_rate: Sample rate in Hz
-            threshold: Power threshold for tone detection
-
-        Returns:
-            bool: True if tone is detected above threshold
-        """
-        power = self.goertzel(
-            samples, self.tone_hz, sample_rate
-        )
-        return power > threshold
 
     # ----------------------------------------------------------
     # Timing summary for display
