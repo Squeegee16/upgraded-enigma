@@ -437,6 +437,10 @@ class P25SurveyPlugin(BasePlugin):
 
                     if self.engine:
                         self.engine.config = self.config
+                        # First, so a restart below uses it
+                        self.engine.update_survey_frequencies(
+                            survey_freqs
+                        )
                         self.engine.set_frequency(
                             new_config[
                                 'center_frequency_mhz'
@@ -448,11 +452,6 @@ class P25SurveyPlugin(BasePlugin):
                         self.engine.set_scan_mode(
                             new_config['scan_mode']
                         )
-                        if survey_freqs:
-                            self.engine\
-                                .update_survey_frequencies(
-                                    survey_freqs
-                                )
 
                     flash('[PLUGIN] Settings saved!', 'success')
                     return redirect(

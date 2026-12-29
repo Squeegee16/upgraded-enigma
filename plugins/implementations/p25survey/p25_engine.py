@@ -285,6 +285,13 @@ class P25System:
         }
 
 
+# Survey timing (seconds)
+SURVEY_TUNE_TIMEOUT = 6.0    # longest wait for the SDR to tune
+SURVEY_VOICE_HOLD = 2.0      # stay this long after the last voice
+SURVEY_MAX_HOLD = 30.0       # longest stay on a busy channel
+SURVEY_MAX_FAILURES = 5      # failed tunes in a row before stopping
+
+
 class P25SurveyEngine:
     """
     P25 Survey and decode engine.
@@ -300,6 +307,15 @@ class P25SurveyEngine:
         self._sdr_process = None
         self._decoder_process = None
         self._process_lock = threading.Lock()
+        self._parser_thread = None
+
+        # Set once the SDR reports that it is tuned
+        self._sdr_ready = threading.Event()
+        self._sdr_message = ''
+
+        # Replaced at every start, so threads left over from an
+        # earlier run cannot carry on in the next one
+        self._stop_event = threading.Event()
 
         self._running = False
         self._scan_state = 'IDLE'
@@ -324,6 +340,10 @@ class P25SurveyEngine:
             ),
             'source': config.get('source', 'sdr'),
         }
+
+        # The channel frequency changes during a survey. This is
+        # the user's own setting, restored when it stops.
+        self._center_frequency = self._channel['frequency']
 
         # Parse NAC from config string or int
         raw_nac = config.get('nac', '0')
@@ -355,11 +375,12 @@ class P25SurveyEngine:
         self._active_call_lock = threading.Lock()
 
         # Survey frequencies
-        self._survey_freqs = list(
+        self._survey_freqs = self._clean_frequencies(
             config.get('survey_frequencies', [])
         )
         self._survey_index = 0
         self._survey_thread = None
+        self._last_voice = 0.0
 
         # Log buffer
         self._logs = []
@@ -456,6 +477,7 @@ class P25SurveyEngine:
             return False, "Already running"
 
         self._running = True
+        self._stop_event = threading.Event()
         self._call_algorithm = None
         self._scan_state = 'SCANNING'
         self._stats['active_since'] = (
@@ -463,6 +485,24 @@ class P25SurveyEngine:
         )
 
         mode = self._channel.get('mode', 'conventional')
+        survey = False
+        if mode == 'survey':
+            if self._source != 'sdr':
+                self._add_log(
+                    "[P25][ENGINE] Survey needs the SDR: the "
+                    "radio input cannot be retuned from here",
+                    'warning'
+                )
+            elif not self._survey_freqs:
+                self._add_log(
+                    "[P25][ENGINE] No survey frequencies configured",
+                    'warning'
+                )
+            else:
+                survey = True
+                self._survey_index = 0
+                self._channel['frequency'] = self._survey_freqs[0]
+
         self._add_log(
             f"Starting P25 receive | "
             f"Mode: {mode} | "
@@ -476,8 +516,19 @@ class P25SurveyEngine:
         else:
             success, msg = self._start_radio_receive()
 
-        if success and mode == 'survey':
+        # Without a receive process this is demo mode, which has
+        # nothing to retune
+        if success and survey and self._decoder_process:
             self._start_survey_scanner()
+            msg = (
+                f"[P25][ENGINE] Surveying "
+                f"{len(self._survey_freqs)} frequencies"
+            )
+        elif success and mode == 'survey' and not survey:
+            msg += (
+                " (not scanning: survey needs the SDR source "
+                "and a frequency list)"
+            )
 
         return success, msg
 
@@ -517,14 +568,6 @@ class P25SurveyEngine:
             tuple: (success: bool, message: str)
         """
         with self._process_lock:
-            freq_hz = int(
-                self._channel['frequency'] * 1e6
-            )
-            gain = self.config.get('sdr_gain', 40)
-            device = self.config.get(
-                'sdr_device_index', 0
-            )
-
             rtl_fm = shutil.which('rtl_fm')
             if not rtl_fm:
                 self._add_log(
@@ -543,69 +586,7 @@ class P25SurveyEngine:
                 return True, "Demo mode (no decoder)"
 
             try:
-                if self._decoder_name == 'op25':
-                    # OP25 handles RTL-SDR directly
-                    cmd = [
-                        'python3',
-                        self._decoder_path,
-                        '--args',
-                        f'rtl={device}',
-                        '--gains',
-                        f'lna:{gain}',
-                        '-f', str(freq_hz),
-                        '-q', '-v', '1',
-                        '-T', 'trunk.tsv',
-                        '-l',
-                        f'http:0.0.0.0:'
-                        f'{self.config.get("op25_port", 8080)}',
-                    ]
-
-                    self._decoder_process = (
-                        subprocess.Popen(
-                            cmd,
-                            stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT,
-                            text=True,
-                            bufsize=1,
-                            cwd=os.path.dirname(
-                                self._decoder_path
-                            )
-                        )
-                    )
-
-                else:
-                    # rtl_fm -> dsd pipeline
-                    # DSD expects 48 kHz 16-bit mono on stdin
-                    rtl_cmd = [
-                        rtl_fm,
-                        '-f', str(freq_hz),
-                        '-M', 'fm',
-                        '-s', '48000',
-                        '-g', str(gain),
-                        '-d', str(device),
-                        '-'
-                    ]
-                    dsd_cmd = self._build_dsd_command()
-
-                    self._sdr_process = subprocess.Popen(
-                        rtl_cmd,
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.DEVNULL
-                    )
-                    self._decoder_process = (
-                        subprocess.Popen(
-                            dsd_cmd,
-                            stdin=(
-                                self._sdr_process.stdout
-                            ),
-                            stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT,
-                            text=True,
-                            bufsize=1
-                        )
-                    )
-
-                self._start_output_parser()
+                self._open_sdr()
                 self._add_log(
                     f"[P25][ENGINE] ✓ SDR pipeline started: "
                     f"{self._channel['frequency']:.4f} MHz"
@@ -621,6 +602,141 @@ class P25SurveyEngine:
                 )
                 self._start_mock_receive()
                 return True, f"[P25][ENGINE] Error — demo mode"
+
+    def _open_sdr(self):
+        """
+        Start the SDR and decoder on the current frequency.
+
+        The caller must hold the process lock.
+        """
+        freq_hz = int(round(self._channel['frequency'] * 1e6))
+        gain = self.config.get('sdr_gain', 40)
+        device = self.config.get('sdr_device_index', 0)
+
+        self._sdr_ready.clear()
+        self._sdr_message = ''
+
+        if self._decoder_name == 'op25':
+            # OP25 handles RTL-SDR directly
+            cmd = [
+                'python3',
+                self._decoder_path,
+                '--args',
+                f'rtl={device}',
+                '--gains',
+                f'lna:{gain}',
+                '-f', str(freq_hz),
+                '-q', '-v', '1',
+                '-T', 'trunk.tsv',
+                '-l',
+                f'http:0.0.0.0:'
+                f'{self.config.get("op25_port", 8080)}',
+            ]
+
+            self._decoder_process = (
+                subprocess.Popen(
+                    cmd,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    bufsize=1,
+                    cwd=os.path.dirname(
+                        self._decoder_path
+                    )
+                )
+            )
+
+        else:
+            # rtl_fm -> dsd pipeline
+            # DSD expects 48 kHz 16-bit mono on stdin
+            rtl_cmd = [
+                'rtl_fm',
+                '-f', str(freq_hz),
+                '-M', 'fm',
+                '-s', '48000',
+                '-g', str(gain),
+                '-d', str(device),
+                '-'
+            ]
+            dsd_cmd = self._build_dsd_command()
+
+            self._sdr_process = subprocess.Popen(
+                rtl_cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE
+            )
+            self._watch_sdr(self._sdr_process)
+            self._decoder_process = (
+                subprocess.Popen(
+                    dsd_cmd,
+                    stdin=(
+                        self._sdr_process.stdout
+                    ),
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    bufsize=1
+                )
+            )
+            # Only the decoder should hold the read end, so that
+            # rtl_fm notices if the decoder exits
+            self._sdr_process.stdout.close()
+
+        self._start_output_parser()
+
+    def _watch_sdr(self, process):
+        """
+        Follow rtl_fm's messages to see when it is tuned.
+
+        Args:
+            process: Running rtl_fm process
+        """
+        def watch_loop():
+            for raw in process.stderr:
+                if process is not self._sdr_process:
+                    continue
+                line = raw.decode(errors='replace').strip()
+                if line.startswith('Output at'):
+                    self._sdr_ready.set()
+                elif line:
+                    self._sdr_message = line
+            process.stderr.close()
+
+        threading.Thread(
+            target=watch_loop,
+            daemon=True,
+            name='p25-sdr-watch'
+        ).start()
+
+    def _stop_pipeline(self):
+        """
+        Stop the SDR and decoder and wait for both to finish.
+
+        The caller must hold the process lock. The SDR goes first,
+        while the decoder still reads from it, so that it can exit
+        cleanly and release the device.
+        """
+        for proc in (self._sdr_process, self._decoder_process):
+            if not proc:
+                continue
+            try:
+                proc.terminate()
+                proc.wait(timeout=3)
+            except Exception:
+                try:
+                    proc.kill()
+                    proc.wait(timeout=3)
+                except Exception:
+                    pass
+
+        # Output still queued belongs to the old frequency
+        parser = self._parser_thread
+        if parser and parser is not threading.current_thread():
+            parser.join(timeout=2)
+
+        self._parser_thread = None
+        self._decoder_process = None
+        self._sdr_process = None
 
     def _start_radio_receive(self):
         """
@@ -692,6 +808,8 @@ class P25SurveyEngine:
             "[P25][ENGINE] Demo mode: generating synthetic P25 frames"
         )
 
+        stop = self._stop_event
+
         def mock_loop():
             import random
 
@@ -719,9 +837,9 @@ class P25SurveyEngine:
 
             unit_counter = 3000000
 
-            while self._running:
+            while not stop.is_set():
                 time.sleep(random.uniform(1.5, 4.0))
-                if not self._running:
+                if stop.is_set():
                     break
 
                 sys = random.choice(mock_systems)
@@ -770,7 +888,7 @@ class P25SurveyEngine:
 
                 while (
                     time.time() - start < voice_dur
-                    and self._running
+                    and not stop.is_set()
                 ):
                     vf = P25Frame()
                     vf.frequency = sys['freq']
@@ -823,13 +941,13 @@ class P25SurveyEngine:
         if not self._decoder_process:
             return
 
+        process = self._decoder_process
+        stop = self._stop_event
+
         def parse_loop():
             try:
-                for line in iter(
-                    self._decoder_process.stdout
-                    .readline, ''
-                ):
-                    if not line or not self._running:
+                for line in process.stdout:
+                    if stop.is_set():
                         break
                     line = line.strip()
                     if line:
@@ -839,12 +957,12 @@ class P25SurveyEngine:
                     f"Parser error: {e}", 'error'
                 )
 
-        thread = threading.Thread(
+        self._parser_thread = threading.Thread(
             target=parse_loop,
             daemon=True,
             name='p25-parser'
         )
-        thread.start()
+        self._parser_thread.start()
 
     def _parse_decoder_output(self, line):
         """
@@ -1031,6 +1149,7 @@ class P25SurveyEngine:
         self._stats['frames_decoded'] += 1
 
         if frame.is_voice:
+            self._last_voice = time.monotonic()
             self._stats['voice_frames'] += 1
         if frame.is_tsbk:
             self._stats['tsbk_frames'] += 1
@@ -1092,40 +1211,42 @@ class P25SurveyEngine:
             self._frames.appendleft(frame.to_dict())
 
     def _start_survey_scanner(self):
-        """Start the frequency survey scanner thread."""
-        if not self._survey_freqs:
-            self._add_log(
-                "[P25][ENGINE] No survey frequencies configured",
-                'warning'
-            )
-            return
+        """
+        Start the frequency survey scanner thread.
+
+        The receiver is already on the first frequency.
+        """
+        stop = self._stop_event
 
         def scan_loop():
-            dwell_ms = self.config.get(
-                'dwell_time_ms', 1000
-            )
             self._add_log(
                 f"Survey scan started: "
                 f"{len(self._survey_freqs)} frequencies, "
-                f"{dwell_ms}ms dwell"
+                f"{self.config.get('dwell_time_ms', 1000)}ms dwell"
             )
+            failures = 0
 
-            while self._running:
-                freq = self._survey_freqs[
-                    self._survey_index % len(
-                        self._survey_freqs
+            while not stop.is_set():
+                if self._survey_dwell(stop):
+                    failures = 0
+                elif not stop.is_set():
+                    failures += 1
+                    reason = self._sdr_message or 'no response'
+                    self._add_log(
+                        f"Survey: could not receive on "
+                        f"{self._channel['frequency']:.4f} MHz: "
+                        f"{reason}", 'error'
                     )
-                ]
+                    if failures >= SURVEY_MAX_FAILURES:
+                        self._add_log(
+                            "Survey stopped: the SDR is not "
+                            "working", 'error'
+                        )
+                        self._stop_run(stop)
+                        return
+                    stop.wait(1)
 
-                self._channel['frequency'] = freq
-                self._add_log(
-                    f"Survey: tuning to {freq:.4f} MHz"
-                )
-
-                # Dwell at this frequency
-                time.sleep(dwell_ms / 1000.0)
-
-                self._survey_index += 1
+                self._survey_next(stop)
 
         self._survey_thread = threading.Thread(
             target=scan_loop,
@@ -1134,31 +1255,123 @@ class P25SurveyEngine:
         )
         self._survey_thread.start()
 
+    def _survey_dwell(self, stop):
+        """
+        Listen on the current survey frequency.
+
+        The dwell time starts once the SDR is tuned. While voice
+        is being received the stay is extended.
+
+        Args:
+            stop: Stop event of this run
+
+        Returns:
+            bool: False if the SDR or decoder is not working
+        """
+        def alive():
+            sdr, decoder = self._sdr_process, self._decoder_process
+            return bool(
+                decoder and decoder.poll() is None
+                and (sdr is None or sdr.poll() is None)
+            )
+
+        # OP25 drives the SDR itself and has no tuned message
+        if self._sdr_process:
+            deadline = time.monotonic() + SURVEY_TUNE_TIMEOUT
+            while not self._sdr_ready.wait(0.05):
+                if stop.is_set():
+                    return True
+                if not alive() or time.monotonic() > deadline:
+                    return False
+
+        start = time.monotonic()
+        dwell = self.config.get('dwell_time_ms', 1000) / 1000.0
+
+        while not stop.wait(0.05):
+            if not alive():
+                return False
+            now = time.monotonic()
+            if now - start < dwell:
+                continue
+            if (
+                now - self._last_voice >= SURVEY_VOICE_HOLD
+                or now - start >= max(dwell, SURVEY_MAX_HOLD)
+            ):
+                break
+
+        return True
+
+    def _survey_next(self, stop):
+        """
+        Retune to the next survey frequency.
+
+        rtl_fm cannot be retuned while it runs, so it is restarted
+        together with the decoder.
+
+        Args:
+            stop: Stop event of this run
+        """
+        with self._process_lock:
+            if stop.is_set():
+                return
+
+            # The list can be edited while the survey runs
+            freqs = self._survey_freqs
+            if not freqs:
+                return
+            self._survey_index = (
+                self._survey_index + 1
+            ) % len(freqs)
+            freq = freqs[self._survey_index]
+
+            working = all(
+                proc is None or proc.poll() is None
+                for proc in (
+                    self._sdr_process, self._decoder_process
+                )
+            ) and self._decoder_process
+            if freq == self._channel['frequency'] and working:
+                return
+
+            self._stop_pipeline()
+
+            # A call on the old frequency is over for us
+            with self._active_call_lock:
+                self._active_call = None
+            self._call_algorithm = None
+            self._last_voice = 0.0
+            self._scan_state = 'SCANNING'
+
+            self._channel['frequency'] = freq
+            try:
+                self._open_sdr()
+            except Exception as e:
+                self._sdr_message = str(e)
+
     def stop_receive(self):
         """Stop all receive processes."""
-        self._running = False
-        self._scan_state = 'IDLE'
+        self._stop_run(self._stop_event)
+
+    def _stop_run(self, stop):
+        """
+        Stop a run, unless a newer one has replaced it.
+
+        Args:
+            stop: Stop event of the run
+        """
+        stop.set()
 
         with self._process_lock:
-            for proc in [
-                self._decoder_process,
-                self._sdr_process
-            ]:
-                if proc:
-                    try:
-                        proc.terminate()
-                        proc.wait(timeout=3)
-                    except Exception:
-                        try:
-                            proc.kill()
-                        except Exception:
-                            pass
+            if stop is not self._stop_event:
+                return
 
-            self._decoder_process = None
-            self._sdr_process = None
+            self._running = False
+            self._scan_state = 'IDLE'
+            self._stop_pipeline()
+            self._channel['frequency'] = self._center_frequency
 
-        with self._active_call_lock:
-            self._active_call = None
+            with self._active_call_lock:
+                self._active_call = None
 
         self._add_log("[P25][ENGINE] P25 receive stopped")
 
@@ -1168,16 +1381,18 @@ class P25SurveyEngine:
     def set_frequency(self, freq_mhz):
         """Set receive frequency."""
         try:
-            self._channel['frequency'] = float(freq_mhz)
+            self._center_frequency = float(freq_mhz)
         except (TypeError, ValueError):
             pass
         self._add_log(
-            f"Frequency: {self._channel['frequency']:.4f} MHz"
+            f"Frequency: {self._center_frequency:.4f} MHz"
         )
         if self._running:
             self.stop_receive()
             time.sleep(0.5)
             self.start_receive()
+        else:
+            self._channel['frequency'] = self._center_frequency
 
     def set_source(self, source):
         """Switch receive source."""
@@ -1211,9 +1426,14 @@ class P25SurveyEngine:
             self._channel['nac'] = 0
 
     def set_scan_mode(self, mode):
-        """Set scan mode."""
+        """Set scan mode, restarting the receiver if needed."""
+        changed = mode != self._channel.get('mode')
         self._channel['mode'] = mode
         self._add_log(f"Scan mode: {mode}")
+        if changed and self._running:
+            self.stop_receive()
+            time.sleep(0.5)
+            self.start_receive()
 
     def set_talkgroup(self, tg):
         """Set active talkgroup."""
@@ -1225,12 +1445,30 @@ class P25SurveyEngine:
         except (TypeError, ValueError):
             self._channel['talkgroup'] = 0
 
+    @staticmethod
+    def _clean_frequencies(freq_list):
+        """
+        Convert to MHz values, dropping any no SDR could tune.
+
+        Args:
+            freq_list: Frequencies in MHz
+
+        Returns:
+            list: Usable frequencies
+        """
+        freqs = []
+        for value in freq_list or []:
+            try:
+                freq = float(value)
+            except (TypeError, ValueError):
+                continue
+            if 0 < freq < 2200:
+                freqs.append(freq)
+        return freqs
+
     def update_survey_frequencies(self, freq_list):
         """Update the survey frequency list."""
-        self._survey_freqs = [
-            float(f) for f in freq_list
-        ]
-        self._survey_index = 0
+        self._survey_freqs = self._clean_frequencies(freq_list)
         self._add_log(
             f"Survey list: "
             f"{len(self._survey_freqs)} frequencies"
