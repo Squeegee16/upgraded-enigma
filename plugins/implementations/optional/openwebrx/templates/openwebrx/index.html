@@ -792,12 +792,5 @@ $(document).ready(function() {
     }, 30000);
     {% endif %}
 });
-// Register navigation warning for devices used by DMR
-$(document).ready(function() {
-    registerDeviceNavigationGuard(
-        'OpenWebRX',
-        ['sdr', 'radio']  // devices this plugin uses
-    );
-});
 </script>
 {% endblock %}

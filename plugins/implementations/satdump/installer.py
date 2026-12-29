@@ -563,7 +563,51 @@ class SatDumpInstaller(BaseInstaller):
                 )
                 # Non-fatal — satdump may still work
 
+        self._add_missing_libraries()
+
+        # Step 3: check that satdump can start
+        _, libraries, _ = self._run_command(
+            ['ldd', '/usr/bin/satdump']
+        )
+        missing = [
+            line.split()[0]
+            for line in libraries.splitlines()
+            if 'not found' in line
+        ]
+        if missing:
+            print(
+                f"[SatDump] ERROR: Missing libraries: "
+                f"{', '.join(missing)}"
+            )
+            return False
+
         return True
+
+    def _add_missing_libraries(self):
+        """
+        Add what SatDump needs but its package doesn't ask for.
+
+        The amd64 package is for Ubuntu 22.04 and wants
+        libtiff.so.5. Debian has libtiff.so.6, which works
+        in its place. The Dockerfile does the same.
+        """
+        if shutil.which('apt-get'):
+            self._run_command(
+                self._sudo + [
+                    'apt-get', 'install', '-y',
+                    'ocl-icd-libopencl1'
+                ],
+                timeout=300
+            )
+
+        folder = '/usr/lib/x86_64-linux-gnu'
+        old = os.path.join(folder, 'libtiff.so.5')
+        new = os.path.join(folder, 'libtiff.so.6')
+        if os.path.exists(new) and not os.path.lexists(old):
+            self._run_command(
+                self._sudo + ['ln', '-s', 'libtiff.so.6', old]
+            )
+            self._run_command(self._sudo + ['ldconfig'])
 
     def install_python_packages_all(self):
         """

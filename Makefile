@@ -2,7 +2,7 @@
 # =================================
 # Convenience commands for common Docker operations
 
-.PHONY: help build up down logs shell backup restore clean
+.PHONY: help build up down logs shell backup restore clean test
 
 # Default target
 .DEFAULT_GOAL := help
@@ -29,12 +29,17 @@ help:
 	@echo "  make clean     - Remove containers and volumes"
 	@echo "  make ps        - Show running containers"
 	@echo "  make stats     - Show container resource usage"
+	@echo "  make test      - Run the tests"
 	@echo ""
 
 # Build the Docker image
 build:
 	@echo "Building Docker image..."
 	$(COMPOSE) build --no-cache
+
+# Run the tests in the app's image. See tests/README.md
+test:
+	tests/run.sh
 
 # Start the application
 up:

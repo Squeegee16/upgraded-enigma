@@ -327,9 +327,6 @@ class UARTGPSDevice(BaseGPSDevice):
         Returns:
             dict: Position data or None if no data yet
         """
-        if self.use_mock:
-            return self.device.get_position()
-
         # Return cached state immediately — never block
         with self._state_lock:
             if self._gps_state is None:

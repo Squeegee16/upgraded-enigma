@@ -216,8 +216,9 @@ Ham Radio App is a Linux-based, web-accessible station control application for a
     sudo apt-get install -y \
     python3 python3-pip python3-venv \
     git openssl \
-    hamlib-utils rtl-sdr gpsd gpsd-clients \
-    build-essential cmake
+    libhamlib-utils rtl-sdr gpsd gpsd-clients \
+    build-essential cmake \
+    python3-dev portaudio19-dev
 
 ##### Fedora / RHEL:
     sudo dnf install -y \
@@ -825,6 +826,9 @@ Contributions are welcome! Here is how to get started:
     Make your changes with clear commit messages
     Test with python check_plugins.py
     Submit a pull request
+### Running the Tests
+Start the app once with Docker, then run `tests/run.sh`. See [tests/README.md](tests/README.md).
+
 ### Writing a New Plugin
     Copy an existing simple plugin as a template (e.g., winlink/)
     Inherit from BasePlugin in plugins/base.py

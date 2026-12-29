@@ -450,12 +450,5 @@ $(document).ready(function() {
     const log = document.getElementById('log-container');
     if (log) log.scrollTop = log.scrollHeight;
 });
-// Register navigation warning for devices used by DMR
-$(document).ready(function() {
-    registerDeviceNavigationGuard(
-        'FLdigi',
-        ['sdr', 'radio']  // devices this plugin uses
-    );
-});
 </script>
 {% endblock %}

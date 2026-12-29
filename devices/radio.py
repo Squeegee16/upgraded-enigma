@@ -85,7 +85,8 @@ class HamlibRadio(BaseDevice):
                 '-m', str(self.model),
                 '-r', self.port,
                 '-s', str(self.baudrate),
-                command
+                # Each part of a command is an argument of its own
+                *command.split()
             ]
             
             result = subprocess.run(
@@ -95,9 +96,14 @@ class HamlibRadio(BaseDevice):
                 timeout=5
             )
             
-            if result.returncode == 0:
-                return result.stdout.strip()
-            return None
+            # rigctl can report an error and still exit with 0
+            output = result.stdout + result.stderr
+            if result.returncode != 0 or 'error = ' in output or \
+                    'not found!' in output:
+                print(f"Hamlib command failed: {command}: "
+                      f"{output.strip()[-200:]}")
+                return None
+            return result.stdout.strip()
         except Exception as e:
             print(f"Hamlib command error: {e}")
             return None
@@ -133,7 +139,7 @@ class HamlibRadio(BaseDevice):
         if self.use_mock:
             return self.device.set_frequency(freq_mhz)
         
-        freq_hz = int(freq_mhz * 1_000_000)
+        freq_hz = round(freq_mhz * 1_000_000)
         result = self._execute_command(f'F {freq_hz}')
         return result is not None
     
