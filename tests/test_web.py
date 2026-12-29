@@ -52,6 +52,20 @@ def test_page_scripts_are_complete(client, page):
     assert not missing
 
 
+@pytest.mark.parametrize('page', PAGES + ['/auth/login'])
+def test_page_does_not_need_the_internet(client, page):
+    html = client.get(page, follow_redirects=True) \
+        .get_data(as_text=True)
+    files = re.findall(r'<(?:script|img|iframe)\b[^>]*\ssrc="([^"]+)',
+                       html)
+    files += re.findall(r'<link\b[^>]*\shref="([^"]+)', html)
+    assert files
+    for name in files:
+        assert not re.match(r'(https?:)?//', name), name
+        if name.startswith('/static/'):
+            assert client.get(name).status_code == 200, name
+
+
 def test_plugin_list_links_to_every_plugin(client):
     html = client.get('/plugins/').get_data(as_text=True)
     for name in PLUGINS:

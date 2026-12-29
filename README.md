@@ -318,7 +318,7 @@ ip addr show wlan0    # shows the server's address
 ```
 Connect the other device to the hotspot and open `https://<server address>:5000`.
 
-**Your browser needs internet access too.** The pages load their styles and some scripts from the internet, so they don't work properly on a hotspot without it.
+The pages work without internet access. Some features need it, such as installing plugins, downloading the callsign database, and Winlink over Telnet.
 
 ## Using the Application
 
@@ -465,7 +465,7 @@ To download it, click the database icon in the dashboard's Operator card, then *
 - Check the firewall: `sudo ufw status`, and `sudo ufw allow 5000/tcp` to open the port.
 
 ### A Page Has No Styling
-Your browser can't reach the internet. See [WiFi Hotspot](#wifi-hotspot).
+Reload it without the browser's saved copy: Ctrl+Shift+R, or Cmd+Shift+R on a Mac. With Docker, build the image again if you have just updated: `docker compose up -d --build app`.
 
 ### A Device Isn't Found
 - Check that `USE_MOCK_DEVICES=false` is in `.env`.
@@ -656,6 +656,7 @@ upgraded-enigma/
 │
 ├── templates/                # HTML pages
 ├── static/                   # CSS, JavaScript and images
+│   └── vendor/               # Bootstrap, jQuery and Font Awesome
 │
 ├── tests/                    # Tests (see Unit Testing)
 │   ├── run.sh                # Runs the tests in Docker
@@ -696,7 +697,7 @@ Check the [issues](https://github.com/Squeegee16/upgraded-enigma/issues) first. 
 5. If it uses the RTL-SDR, claim it with the device manager first. See `devices/device_manager.py`.
 
 ## Acknowledgements
-This application builds on many excellent open-source projects: Flask, Hamlib, RTL-SDR, FLdigi, WSJT-X, Pat, GrayWolf, OpenWebRX, QSSTV, SatDump, and DSD with mbelib. Canadian callsign data comes from ISED Canada.
+This application builds on many excellent open-source projects: Flask, Hamlib, RTL-SDR, FLdigi, WSJT-X, Pat, GrayWolf, OpenWebRX, QSSTV, SatDump, DSD with mbelib, Bootstrap, jQuery and Font Awesome. Canadian callsign data comes from ISED Canada.
 
 ## License
 This project is licensed under the GNU General Public License, version 3. See [LICENSE](LICENSE).
