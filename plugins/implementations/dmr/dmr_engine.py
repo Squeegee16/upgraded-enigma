@@ -39,6 +39,8 @@ import math
 from datetime import datetime
 from collections import deque
 
+from devices.device_manager import get_device_manager
+
 from plugins.implementations.dmr.dmr_constants import (
     COMMON_TALKGROUPS,
     CALL_TYPES,
@@ -342,6 +344,14 @@ class DMREngine:
                     "SDR monitor mode only"
                 )
 
+            # Only one plugin can use the SDR at a time
+            claimed, reason = get_device_manager().claim(
+                'sdr', 'DMR', self.stop_receive
+            )
+            if not claimed:
+                self._add_log(f"[DMR] {reason}", 'warning')
+                return False, reason
+
             try:
                 # Build rtl_fm command
                 # DSD expects 48 kHz 16-bit mono on stdin
@@ -389,6 +399,7 @@ class DMREngine:
                 self._add_log(
                     f"[DMR] SDR pipeline error: {e}", 'error'
                 )
+                self._stop_processes()
                 self._start_mock_receive()
                 return True, (
                     f"[DMR] SDR error ({e}) — demo mode"
@@ -823,32 +834,37 @@ class DMREngine:
                 f"[DMR] Audio receive error: {e}", 'error'
             )
 
+    def _stop_processes(self):
+        """
+        Stop the receive processes, then let go of the SDR.
+
+        The caller must hold the process lock. The SDR goes first,
+        while the decoder still reads from it, so that it can exit
+        cleanly.
+        """
+        for proc in (self._rtlsdr_process, self._decoder_process):
+            if not proc:
+                continue
+            try:
+                proc.terminate()
+                proc.wait(timeout=3)
+            except Exception:
+                try:
+                    proc.kill()
+                    proc.wait(timeout=3)
+                except Exception:
+                    pass
+
+        self._rtlsdr_process = None
+        self._decoder_process = None
+        get_device_manager().release('sdr', 'DMR')
+
     def stop_receive(self):
         """Stop all receive processes."""
         self._running = False
 
         with self._process_lock:
-            if self._decoder_process:
-                try:
-                    self._decoder_process.terminate()
-                    self._decoder_process.wait(timeout=3)
-                except Exception:
-                    try:
-                        self._decoder_process.kill()
-                    except Exception:
-                        pass
-                self._decoder_process = None
-
-            if self._rtlsdr_process:
-                try:
-                    self._rtlsdr_process.terminate()
-                    self._rtlsdr_process.wait(timeout=3)
-                except Exception:
-                    try:
-                        self._rtlsdr_process.kill()
-                    except Exception:
-                        pass
-                self._rtlsdr_process = None
+            self._stop_processes()
 
         # Stop audio stream if open
         if hasattr(self, '_audio_stream'):
@@ -1027,9 +1043,12 @@ class DMREngine:
 
         Args:
             source: 'sdr' or 'radio'
+
+        Returns:
+            tuple: (success: bool, message: str)
         """
         if source not in ('sdr', 'radio'):
-            return
+            return False, "Invalid source"
 
         was_running = self._running
         if was_running:
@@ -1039,7 +1058,8 @@ class DMREngine:
         self._add_log(f"Source: {source}")
 
         if was_running:
-            self.start_receive()
+            return self.start_receive()
+        return True, f"Source: {source}"
 
     # ----------------------------------------------------------
     # Status and data retrieval

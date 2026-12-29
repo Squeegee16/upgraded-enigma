@@ -1061,6 +1061,25 @@ async function loadDeviceStatus() {
 }
 
 /**
+ * Show a short message in the corner of the page.
+ */
+function showToast(message, type) {
+    const toast = document.createElement('div');
+    toast.className =
+        'toast align-items-center text-white ' +
+        `bg-${type} position-fixed bottom-0 end-0 m-3`;
+    toast.setAttribute('role', 'status');
+    toast.innerHTML =
+        '<div class="toast-body"></div>';
+    toast.firstChild.textContent = message;
+    document.body.appendChild(toast);
+    toast.addEventListener(
+        'hidden.bs.toast', () => toast.remove()
+    );
+    new bootstrap.Toast(toast, {delay: 5000}).show();
+}
+
+/**
  * Release a device from a plugin.
  * Called from the Release button on the device card.
  */
@@ -1081,7 +1100,7 @@ function releaseDevice(deviceName, ownerPlugin) {
         success: function(data) {
             if (data.success) {
                 showToast(
-                    `${deviceName.toUpperCase()} released`,
+                    data.message,
                     'success'
                 );
                 loadDeviceStatus();

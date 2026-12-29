@@ -34,6 +34,8 @@ import subprocess
 import time
 from datetime import datetime
 
+from devices.device_manager import get_device_manager
+
 from plugins.implementations.satdump.pipeline_manager import (
     PipelineManager
 )
@@ -85,6 +87,7 @@ class SatDumpManager:
         self._ui_process = None
         self._pipeline_processes = {}  # name -> subprocess
         self._stopping = set()  # processes asked to stop
+        self._sdr_users = set()  # processes that hold the SDR
         self._process_lock = threading.Lock()
 
         # Managers
@@ -270,6 +273,54 @@ class SatDumpManager:
         except Exception as e:
             return False, str(e)
 
+    def _claim_sdr(self):
+        """
+        Claim the RTL-SDR, which only one process can use.
+
+        The caller must hold the process lock.
+
+        Returns:
+            tuple: (success, message)
+        """
+        if self._sdr_users:
+            return False, (
+                "SatDump is already using the SDR. Stop the "
+                "running pipeline or SatDump UI first"
+            )
+        return get_device_manager().claim(
+            'sdr', 'SatDump', self._stop_sdr_users
+        )
+
+    def _free_sdr(self, proc=None):
+        """
+        Release the SDR once no process uses it.
+
+        The caller must hold the process lock.
+
+        Args:
+            proc: Process that has ended
+        """
+        self._sdr_users.discard(proc)
+        if not self._sdr_users:
+            get_device_manager().release('sdr', 'SatDump')
+
+    def _stop_sdr_users(self, timeout=10):
+        """
+        End the processes that use the SDR and release it.
+
+        Args:
+            timeout: Seconds to let them finish their images
+        """
+        for proc in list(self._sdr_users):
+            proc.terminate()
+            try:
+                proc.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+            with self._process_lock:
+                self._free_sdr(proc)
+
     def launch_ui(self):
         """
         Launch SatDump graphical interface.
@@ -295,6 +346,16 @@ class SatDumpManager:
                     "Please install SatDump."
                 )
 
+            # The interface can open the SDR at any time
+            uses_sdr = self.config.get(
+                'sdr_source', 'rtlsdr'
+            ) == 'rtlsdr'
+            if uses_sdr:
+                claimed, reason = self._claim_sdr()
+                if not claimed:
+                    self._add_log(reason, 'warning')
+                    return False, reason
+
             try:
                 env = os.environ.copy()
                 env['DISPLAY'] = self.config.get(
@@ -311,6 +372,9 @@ class SatDumpManager:
                     env=env
                 )
 
+                if uses_sdr:
+                    self._sdr_users.add(self._ui_process)
+
                 self._status['ui_running'] = True
                 self._status['pid'] = self._ui_process.pid
                 self._add_log(
@@ -326,6 +390,8 @@ class SatDumpManager:
                 )
 
             except Exception as e:
+                if uses_sdr:
+                    self._free_sdr()
                 error = str(e)
                 self._status['error'] = error
                 self._add_log(f"ERROR: {error}", 'error')
@@ -351,6 +417,7 @@ class SatDumpManager:
                         self._ui_process.kill()
                         self._ui_process.wait()
 
+                self._free_sdr(self._ui_process)
                 self._ui_process = None
                 self._status['ui_running'] = False
                 self._status['pid'] = None
@@ -429,6 +496,19 @@ class SatDumpManager:
                     f"Pipeline {pipeline_name} already running"
                 )
 
+            # The last source given wins, also in the extra
+            # arguments. Other SDR types do not conflict.
+            source = [
+                value for option, value in zip(cmd, cmd[1:])
+                if option == '--source'
+            ][-1]
+            uses_sdr = source == 'rtlsdr'
+            if uses_sdr:
+                claimed, reason = self._claim_sdr()
+                if not claimed:
+                    self._add_log(reason, 'warning')
+                    return False, reason
+
             try:
                 os.makedirs(output_dir, exist_ok=True)
                 self._add_log(f"Command: {shlex.join(cmd)}")
@@ -441,11 +521,15 @@ class SatDumpManager:
                     errors='replace'
                 )
             except OSError as e:
+                if uses_sdr:
+                    self._free_sdr()
                 self._add_log(
                     f"Pipeline start error: {e}", 'error'
                 )
                 return False, str(e)
 
+            if uses_sdr:
+                self._sdr_users.add(proc)
             self._pipeline_processes[pipeline_name] = proc
 
         errors = []
@@ -591,6 +675,8 @@ class SatDumpManager:
 
             # Pipeline ended
             code = proc.wait()
+            with self._process_lock:
+                self._free_sdr(proc)
             self._stopping.discard(proc)
             if self._pipeline_processes.get(name) is proc:
                 del self._pipeline_processes[name]
@@ -617,15 +703,11 @@ class SatDumpManager:
 
     def _start_ui_monitor(self):
         """Monitor SatDump UI process output."""
-        def monitor():
-            if not self._ui_process or \
-                    not self._ui_process.stdout:
-                return
+        proc = self._ui_process
 
+        def monitor():
             try:
-                for line in iter(
-                    self._ui_process.stdout.readline, ''
-                ):
+                for line in iter(proc.stdout.readline, ''):
                     if not line:
                         break
                     line = line.strip()
@@ -633,6 +715,10 @@ class SatDumpManager:
                         self._add_log(line)
             except Exception:
                 pass
+
+            proc.wait()
+            with self._process_lock:
+                self._free_sdr(proc)
 
             self._status['ui_running'] = False
             self._status['pid'] = None
