@@ -191,6 +191,15 @@ class P25SettingsForm(FlaskForm):
         description='Ignore very short calls'
     )
 
+    auto_start = BooleanField(
+        'Start receiving when the app starts',
+        default=False,
+        description=(
+            'Only one plugin can use an RTL-SDR at a time. '
+            'Leave this off if other plugins share it'
+        )
+    )
+
     submit = SubmitField('Save Settings')
 
 

@@ -99,6 +99,7 @@ class DMRPlugin(BasePlugin):
             'squelch_level': 0,
             'callsign': '',
             'auto_log_calls': True,
+            'auto_start': False,
             'log_min_duration_s': 2,
         }
 
@@ -153,12 +154,19 @@ class DMRPlugin(BasePlugin):
                 except RuntimeError:
                     pass
 
-            # Auto-start receiver
-            success, msg = self.engine.start_receive()
-            if success:
-                print(f"[{self.name}][DMR] ✓ {msg}")
+            # Off by default: receiving holds the RTL-SDR,
+            # which blocks every other plugin that uses it
+            if self.config.get('auto_start', False):
+                success, msg = self.engine.start_receive()
+                if success:
+                    print(f"[{self.name}][DMR] ✓ {msg}")
+                else:
+                    print(f"[{self.name}][DMR] Receive: {msg}")
             else:
-                print(f"[{self.name}][DMR] Receive: {msg}")
+                print(
+                    f"[{self.name}][DMR] Receiver idle. "
+                    f"Start it from the plugin page"
+                )
 
             print(f"[{self.name}][DMR] ✓ Plugin initialized")
             return True
@@ -389,6 +397,9 @@ class DMRPlugin(BasePlugin):
                             current_user, 'callsign', ''
                         )
                     )
+                    form.auto_start.data = self.config.get(
+                        'auto_start', False
+                    )
                     form.auto_log_calls.data = (
                         self.config.get(
                             'auto_log_calls', True
@@ -442,6 +453,7 @@ class DMRPlugin(BasePlugin):
                             form.callsign.data.upper()
                             if form.callsign.data else ''
                         ),
+                        'auto_start': form.auto_start.data,
                         'auto_log_calls': (
                             form.auto_log_calls.data
                         ),

@@ -102,6 +102,7 @@ class P25SurveyPlugin(BasePlugin):
             'audio_output_device': None,
             'callsign': '',
             'auto_log_calls': True,
+            'auto_start': False,
             'log_encrypted': True,
             'log_min_duration_s': 2,
             # Canada Wide defaults
@@ -157,12 +158,19 @@ class P25SurveyPlugin(BasePlugin):
                 except RuntimeError:
                     pass
 
-            # Auto-start receive
-            success, msg = self.engine.start_receive()
-            if success:
-                print(f"[{self.name}][PLUGIN] ✓ {msg}")
+            # Off by default: receiving holds the RTL-SDR,
+            # which blocks every other plugin that uses it
+            if self.config.get('auto_start', False):
+                success, msg = self.engine.start_receive()
+                if success:
+                    print(f"[{self.name}][PLUGIN] ✓ {msg}")
+                else:
+                    print(f"[{self.name}][PLUGIN] RX: {msg}")
             else:
-                print(f"[{self.name}][PLUGIN] RX: {msg}")
+                print(
+                    f"[{self.name}][PLUGIN] Receiver idle. "
+                    f"Start it from the plugin page"
+                )
 
             print(f"[{self.name}][PLUGIN] ✓ Initialized")
             return True
@@ -349,6 +357,9 @@ class P25SurveyPlugin(BasePlugin):
                             current_user, 'callsign', ''
                         )
                     )
+                    form.auto_start.data = self.config.get(
+                        'auto_start', False
+                    )
                     form.auto_log_calls.data = (
                         self.config.get(
                             'auto_log_calls', True
@@ -410,6 +421,7 @@ class P25SurveyPlugin(BasePlugin):
                             form.callsign.data.upper()
                             if form.callsign.data else ''
                         ),
+                        'auto_start': form.auto_start.data,
                         'auto_log_calls': (
                             form.auto_log_calls.data
                         ),

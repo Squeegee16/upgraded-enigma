@@ -92,6 +92,7 @@ class MorsePlugin(BasePlugin):
             'radio_audio_device': None,
             'default_source': 'sdr',
             'auto_log': True,
+            'auto_start': False,
             'callsign': '',
         }
         if os.path.exists(config_file):
@@ -161,14 +162,23 @@ class MorsePlugin(BasePlugin):
                 self.engine,
                 self.config
             )
+            self.receiver.set_source(
+                self.config.get('default_source', 'sdr')
+            )
 
-            # Auto-start receiver in SDR mode
-            if self.config.get('default_source') == 'sdr':
+            # Off by default: receiving holds the RTL-SDR,
+            # which blocks every other plugin that uses it
+            if self.config.get('auto_start', False):
                 success, msg = self.receiver.start()
                 if success:
                     print(f"[{self.name}][PLUGIN] ✓ {msg}")
                 else:
                     print(f"[{self.name}][PLUGIN] Receiver: {msg}")
+            else:
+                print(
+                    f"[{self.name}][PLUGIN] Receiver idle. "
+                    f"Start it from the plugin page"
+                )
 
             print(f"[{self.name}][PLUGIN] ✓ Plugin initialized")
             return True
@@ -315,6 +325,9 @@ class MorsePlugin(BasePlugin):
                             'default_source', 'sdr'
                         )
                     )
+                    form.auto_start.data = self.config.get(
+                        'auto_start', False
+                    )
                     form.auto_log.data = self.config.get(
                         'auto_log', True
                     )
@@ -348,6 +361,7 @@ class MorsePlugin(BasePlugin):
                             form.default_source.data
                         ),
                         'auto_log': form.auto_log.data,
+                        'auto_start': form.auto_start.data,
                         'callsign': (
                             form.callsign.data.upper()
                             if form.callsign.data else ''
