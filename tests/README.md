@@ -68,7 +68,7 @@ and `SDR_DEVICE_INDEX`. Only those ports are opened.
 | `test_qsstv.py` | Pictures are resized for the SSTV mode |
 | `test_core.py` | Grid squares, GPS sentences and the health check |
 | `test_image.py` | The programs in the Docker image start on this machine |
-| `browser/` | Pages without script errors, dialogs, the logbook, receiving |
+| `browser/` | Pages without script errors or internet, dialogs, the logbook, receiving |
 | `install/` | Each plugin's real installer |
 
 `fakes/` has stand-ins for the RTL-SDR library, `rtl_fm` and

@@ -1,6 +1,8 @@
 """
 Uses the app in a real browser, with simulated devices.
 
+The browser cannot reach the internet, as on a hotspot in the field.
+
 The browser runs in another container. See tests/run.sh.
 """
 
@@ -70,9 +72,15 @@ def new_page(browser, site):
     """Open pages that fail the test if anything on them breaks."""
     contexts, problems = [], Problems()
 
+    def block(route):
+        problems.append(f'needs the internet: {route.request.url}')
+        route.abort()
+
     def make(**options):
         contexts.append(browser.new_context(base_url=site, **options))
         contexts[-1].set_default_timeout(10000)
+        contexts[-1].route(
+            lambda url: not url.startswith(site), block)
         page = contexts[-1].new_page()
         problems.watch(page, site)
         return page
@@ -147,6 +155,22 @@ def test_dialogs_open(page, path):
         page.wait_for_timeout(400)      # For the fade
         dialog.locator('[data-bs-dismiss="modal"]').first.click()
         expect(page.locator('.modal.show')).to_have_count(0)
+
+
+def test_styles_icons_and_pictures_load(page):
+    page.goto('/plugin/morse/')
+    assert page.evaluate(
+        "getComputedStyle(document.querySelector('.card')).display"
+    ) == 'flex'
+    for font in ('900 16px "Font Awesome 6 Free"',
+                 '400 16px "Font Awesome 6 Free"',
+                 '400 16px "Font Awesome 6 Brands"'):
+        assert page.evaluate(
+            'async font => (await document.fonts.load(font)).length',
+            font), font
+    chart = page.get_by_alt_text('International Morse Code Chart')
+    expect(chart).to_be_visible()
+    assert chart.evaluate('image => image.naturalWidth') > 0
 
 
 def test_menu_on_a_phone(new_page, _login):
