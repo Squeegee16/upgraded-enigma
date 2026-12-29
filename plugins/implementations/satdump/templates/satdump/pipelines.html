@@ -200,10 +200,10 @@ function stopPipeline(name) {
         data: JSON.stringify({pipeline_name: name}),
         success: function(data) {
             showToast(
-                data.success ? `Stopped: ${name}` : 'Failed: ' + data.message,
+                data.success ? data.message : 'Failed: ' + data.message,
                 data.success ? 'info' : 'danger'
             );
-            if (data.success) setTimeout(() => location.reload(), 1000);
+            if (data.success) setTimeout(() => location.reload(), 4000);
         }
     });
 }

@@ -32,6 +32,8 @@ Reference:
 
 import os
 import json
+import re
+import shutil
 import threading
 import time
 from datetime import datetime
@@ -50,6 +52,27 @@ try:
     WATCHDOG_AVAILABLE = True
 except ImportError:
     WATCHDOG_AVAILABLE = False
+
+
+def wait_until_written(filepath, timeout=60):
+    """
+    Wait until a file has stopped growing.
+
+    Args:
+        filepath: File to watch
+        timeout: Maximum seconds to wait
+    """
+    deadline = time.monotonic() + timeout
+    last_size = -1
+    while time.monotonic() < deadline:
+        try:
+            size = os.path.getsize(filepath)
+        except OSError:
+            return
+        if size > 0 and size == last_size:
+            return
+        last_size = size
+        time.sleep(1.0)
 
 
 class SatDumpEventHandler(FileSystemEventHandler):
@@ -87,8 +110,7 @@ class SatDumpEventHandler(FileSystemEventHandler):
 
         if self._is_product_file(filepath):
             self._processed.add(filepath)
-            # Delay to ensure file is fully written
-            time.sleep(1.0)
+            wait_until_written(filepath)
             try:
                 self.callback(filepath)
             except Exception as e:
@@ -145,13 +167,13 @@ class SatDumpDataMonitor:
 
         # Product index
         self._products = deque(maxlen=500)
-        self._products_lock = threading.Lock()
+        # Reentrant: delete_product saves the index while held
+        self._products_lock = threading.RLock()
 
         # Callbacks
         self._new_product_callbacks = []
 
-        # Pass tracking (active and completed)
-        self._active_pass = None
+        # Completed passes
         self._completed_passes = deque(maxlen=50)
 
         # Load existing index
@@ -240,7 +262,7 @@ class SatDumpDataMonitor:
                         if SatDumpEventHandler._is_product_file(
                             filepath
                         ):
-                            time.sleep(1.0)
+                            wait_until_written(filepath)
                             self._on_new_product(filepath)
 
                     known_files = current_files
@@ -295,18 +317,7 @@ class SatDumpDataMonitor:
         if thumb:
             product['thumbnail'] = os.path.basename(thumb)
 
-        # Copy to gallery
-        dest = os.path.join(
-            self.gallery_dir, product['filename']
-        )
-        if not os.path.exists(dest):
-            try:
-                import shutil
-                shutil.copy2(filepath, dest)
-                product['gallery_path'] = dest
-            except Exception as e:
-                print(f"[SatDump-Monitor] Copy error: {e}")
-                product['gallery_path'] = filepath
+        self._copy_to_gallery(product)
 
         # Add to index
         with self._products_lock:
@@ -328,6 +339,39 @@ class SatDumpDataMonitor:
             f"{product['filename']}"
         )
 
+    def _copy_to_gallery(self, product):
+        """
+        Copy a product image to the gallery.
+
+        Args:
+            product: Product metadata, updated with the path
+        """
+        dest = os.path.join(
+            self.gallery_dir, product['filename']
+        )
+        try:
+            if not os.path.exists(dest):
+                shutil.copy2(product['filepath'], dest)
+            product['gallery_path'] = dest
+        except Exception as e:
+            print(f"[SatDump-Monitor] Copy error: {e}")
+
+    def _gallery_name(self, filepath):
+        """
+        Get a gallery filename that is unique to the pass.
+
+        SatDump uses the same image names for every pass, so
+        the path below the output directory is included.
+
+        Args:
+            filepath: Product file path
+
+        Returns:
+            str: Filename without directories
+        """
+        relative = os.path.relpath(filepath, self.output_dir)
+        return re.sub(r'[^\w.+-]+', '_', relative)
+
     def _extract_metadata(self, filepath):
         """
         Extract metadata from product file.
@@ -343,8 +387,13 @@ class SatDumpDataMonitor:
         """
         try:
             filename = os.path.basename(filepath)
-            parent_dir = os.path.basename(
-                os.path.dirname(filepath)
+            # Images can be in subdirectories of the pass
+            # directory, so look for the one with a timestamp
+            parent_dir = next(
+                (d for d in reversed(
+                    os.path.dirname(filepath).split(os.sep))
+                 if re.match(r'\d{8}_\d{6}_', d)),
+                os.path.basename(os.path.dirname(filepath))
             )
             stat = os.stat(filepath)
 
@@ -364,7 +413,7 @@ class SatDumpDataMonitor:
 
             return {
                 'id': hash(filepath) & 0xFFFFFFFF,
-                'filename': filename,
+                'filename': self._gallery_name(filepath),
                 'filepath': filepath,
                 'gallery_path': None,
                 'thumbnail': None,
@@ -413,11 +462,10 @@ class SatDumpDataMonitor:
             # Map pipeline ID to satellite name
             pipeline_map = {
                 'noaa_apt': 'NOAA APT',
-                'meteor_m2_lrpt': 'METEOR-M2',
+                'meteor_m2': 'METEOR-M2',
                 'noaa_hrpt': 'NOAA HRPT',
-                'goes_lrit': 'GOES',
-                'fy3_mrpt': 'FengYun-3',
-                'iss_sstv': 'ISS',
+                'goes': 'GOES',
+                'fengyun3': 'FengYun-3',
                 'meteosat_lrit': 'Meteosat',
             }
 
@@ -471,7 +519,7 @@ class SatDumpDataMonitor:
         if not PILLOW_AVAILABLE:
             return None
 
-        filename = os.path.basename(filepath)
+        filename = self._gallery_name(filepath)
         # Use JPEG for thumbnails
         thumb_name = (
             f"thumb_{os.path.splitext(filename)[0]}.jpg"
@@ -480,7 +528,12 @@ class SatDumpDataMonitor:
 
         try:
             with PILImage.open(filepath) as img:
-                if img.mode in ('RGBA', 'P', 'LA'):
+                if img.mode.startswith('I'):
+                    # 16-bit greyscale: keep the high byte
+                    img = img.convert('I').point(
+                        lambda v: v * (1 / 256)
+                    ).convert('L').convert('RGB')
+                elif img.mode in ('RGBA', 'P', 'LA'):
                     img = img.convert('RGB')
                 elif img.mode == 'L':
                     img = img.convert('RGB')
@@ -504,9 +557,18 @@ class SatDumpDataMonitor:
                         filename
                     ):
                         filepath = os.path.join(root, filename)
+
+                        # Already in the index
+                        with self._products_lock:
+                            if any(p.get('filepath') == filepath
+                                   for p in self._products):
+                                continue
+
                         metadata = self._extract_metadata(filepath)
 
                         if metadata:
+                            self._copy_to_gallery(metadata)
+
                             # Generate thumbnail if needed
                             if not metadata.get('thumbnail'):
                                 thumb = self._generate_thumbnail(
@@ -521,7 +583,7 @@ class SatDumpDataMonitor:
                                 existing = [
                                     p for p in self._products
                                     if p.get('filename') ==
-                                    filename
+                                    metadata['filename']
                                 ]
                                 if not existing:
                                     self._products.append(metadata)
@@ -603,33 +665,14 @@ class SatDumpDataMonitor:
                 p.get('satellite', '').lower()
             )
 
-    def set_active_pass(self, pass_info):
+    def record_pass(self, pass_info):
         """
-        Set the currently active satellite pass.
+        Add a finished satellite pass to the history.
 
         Args:
             pass_info: Dictionary with pass information
         """
-        self._active_pass = pass_info
-
-    def complete_pass(self):
-        """
-        Mark active pass as complete.
-
-        Returns:
-            dict: Completed pass info
-        """
-        if self._active_pass:
-            self._active_pass['end_time'] = (
-                datetime.utcnow().isoformat()
-            )
-            self._completed_passes.appendleft(
-                dict(self._active_pass)
-            )
-            completed = dict(self._active_pass)
-            self._active_pass = None
-            return completed
-        return None
+        self._completed_passes.appendleft(pass_info)
 
     def get_passes(self, limit=20):
         """

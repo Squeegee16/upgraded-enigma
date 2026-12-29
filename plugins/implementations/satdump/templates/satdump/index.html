@@ -311,7 +311,7 @@ function stopPipeline(name) {
     apiPost('{{ url_for("SatDump.api_stop_pipeline") }}', 
             {pipeline_name: name}, function(data) {
         showToast(
-            data.success ? `Pipeline stopped: ${name}` : 'Failed: ' + data.message,
+            data.success ? data.message : 'Failed: ' + data.message,
             data.success ? 'info' : 'danger'
         );
         if (data.success) setTimeout(() => location.reload(), 1000);

@@ -46,6 +46,7 @@ Reference:
 
 import os
 import json
+import re
 import subprocess
 import shutil
 from datetime import datetime
@@ -66,7 +67,7 @@ class PipelineManager:
         'NOAA APT (137 MHz)': {
             'id': 'noaa_apt',
             'frequency': 137.1e6,
-            'samplerate': 48000,
+            'samplerate': 1e6,
             'satellite': 'NOAA-15/18/19',
             'band': 'VHF',
             'description': 'NOAA APT weather images',
@@ -76,8 +77,9 @@ class PipelineManager:
         'NOAA-15 APT': {
             'id': 'noaa_apt',
             'frequency': 137.62e6,
-            'samplerate': 48000,
+            'samplerate': 1e6,
             'satellite': 'NOAA-15',
+            'extra_params': ['--satellite_number', '15'],
             'band': 'VHF',
             'description': 'NOAA-15 APT 137.620 MHz',
             'products': ['apt_image'],
@@ -86,8 +88,9 @@ class PipelineManager:
         'NOAA-18 APT': {
             'id': 'noaa_apt',
             'frequency': 137.9125e6,
-            'samplerate': 48000,
+            'samplerate': 1e6,
             'satellite': 'NOAA-18',
+            'extra_params': ['--satellite_number', '18'],
             'band': 'VHF',
             'description': 'NOAA-18 APT 137.9125 MHz',
             'products': ['apt_image'],
@@ -96,8 +99,9 @@ class PipelineManager:
         'NOAA-19 APT': {
             'id': 'noaa_apt',
             'frequency': 137.1e6,
-            'samplerate': 48000,
+            'samplerate': 1e6,
             'satellite': 'NOAA-19',
+            'extra_params': ['--satellite_number', '19'],
             'band': 'VHF',
             'description': 'NOAA-19 APT 137.100 MHz',
             'products': ['apt_image'],
@@ -107,7 +111,7 @@ class PipelineManager:
         'METEOR-M2 LRPT': {
             'id': 'meteor_m2_lrpt',
             'frequency': 137.9e6,
-            'samplerate': 150000,
+            'samplerate': 1e6,
             'satellite': 'METEOR-M2',
             'band': 'VHF',
             'description': 'Russian METEOR LRPT weather images',
@@ -115,12 +119,22 @@ class PipelineManager:
             'source_type': 'rtlsdr',
         },
         'METEOR-M2-3 LRPT': {
-            'id': 'meteor_m2_lrpt',
+            'id': 'meteor_m2-x_lrpt',
             'frequency': 137.9e6,
-            'samplerate': 150000,
+            'samplerate': 1e6,
             'satellite': 'METEOR-M2-3',
             'band': 'VHF',
             'description': 'METEOR-M2-3 LRPT weather images',
+            'products': ['msu_mr_image'],
+            'source_type': 'rtlsdr',
+        },
+        'METEOR-M2-4 LRPT': {
+            'id': 'meteor_m2-x_lrpt',
+            'frequency': 137.9e6,
+            'samplerate': 1e6,
+            'satellite': 'METEOR-M2-4',
+            'band': 'VHF',
+            'description': 'METEOR-M2-4 LRPT weather images',
             'products': ['msu_mr_image'],
             'source_type': 'rtlsdr',
         },
@@ -136,109 +150,86 @@ class PipelineManager:
             'source_type': 'rtlsdr',
         },
         # GOES Satellites
-        'GOES-16 LRIT': {
-            'id': 'goes_lrit',
+        'GOES-16 HRIT': {
+            'id': 'goes_hrit',
             'frequency': 1694.1e6,
-            'samplerate': 4e6,
+            'samplerate': 2.4e6,
             'satellite': 'GOES-16',
             'band': 'L-Band',
             'description': 'GOES-16 East full-disk imagery',
-            'products': ['lrit_images'],
+            'products': ['hrit_images'],
             'source_type': 'rtlsdr',
         },
-        'GOES-18 LRIT': {
-            'id': 'goes_lrit',
+        'GOES-18 HRIT': {
+            'id': 'goes_hrit',
             'frequency': 1694.1e6,
-            'samplerate': 4e6,
+            'samplerate': 2.4e6,
             'satellite': 'GOES-18',
             'band': 'L-Band',
             'description': 'GOES-18 West full-disk imagery',
-            'products': ['lrit_images'],
-            'source_type': 'rtlsdr',
-        },
-        # FengYun Chinese Satellites
-        'FengYun-3 LRPT': {
-            'id': 'fy3_mrpt',
-            'frequency': 137.1e6,
-            'samplerate': 150000,
-            'satellite': 'FY-3',
-            'band': 'VHF',
-            'description': 'Chinese FengYun-3 weather images',
-            'products': ['mersi_image'],
-            'source_type': 'rtlsdr',
-        },
-        # SSTV from the ISS
-        'ISS SSTV': {
-            'id': 'iss_sstv',
-            'frequency': 145.8e6,
-            'samplerate': 48000,
-            'satellite': 'ISS',
-            'band': 'VHF',
-            'description': 'ISS SSTV transmissions 145.800 MHz',
-            'products': ['sstv_image'],
-            'source_type': 'rtlsdr',
-        },
-        # Generic LRPT
-        'Generic LRPT': {
-            'id': 'generic_lrpt',
-            'frequency': 137.9e6,
-            'samplerate': 150000,
-            'satellite': 'Generic',
-            'band': 'VHF',
-            'description': 'Generic LRPT receiver',
-            'products': ['images'],
+            'products': ['hrit_images'],
             'source_type': 'rtlsdr',
         },
     }
 
     # SDR source types supported by SatDump
+    # samplerates: rates the source accepts, lowest first. SatDump
+    #   refuses any other. None: pass the pipeline's rate as is.
+    # gain: (option name, maximum) for the configured gain
     SDR_SOURCES = {
         'rtlsdr': {
             'name': 'RTL-SDR',
-            'param': 'rtlsdr',
-            'extra_params': [
-                '--source_id', '0',
-                '--gain', '49'
-            ]
+            # Higher rates exist but drop samples
+            'samplerates': [
+                1024000, 1536000, 1792000, 1920000,
+                2048000, 2160000, 2400000
+            ],
+            'gain': ('gain', 50),
         },
         'airspy': {
+            # Airspy Mini rates. For an R2, override with
+            # --samplerate 2500000 in the extra arguments.
             'name': 'Airspy',
-            'param': 'airspy',
-            'extra_params': [
-                '--gain', '18'
-            ]
+            'samplerates': [3000000, 6000000, 10000000],
+            'gain': ('general_gain', 21),
+        },
+        'airspyhf': {
+            'name': 'Airspy HF+',
+            'samplerates': [768000],
+            'gain': None,
         },
         'hackrf': {
             'name': 'HackRF',
-            'param': 'hackrf',
-            'extra_params': []
+            'samplerates': [n * 1000000 for n in range(2, 21)],
+            'gain': ('lna_gain', 40),
         },
         'sdrplay': {
             'name': 'SDRplay',
-            'param': 'sdrplay',
-            'extra_params': [
-                '--gain', '0'
-            ]
+            'samplerates': [n * 1000000 for n in range(2, 11)],
+            'gain': None,
         },
         'plutosdr': {
             'name': 'PlutoSDR',
-            'param': 'plutosdr',
-            'extra_params': [
-                '--addr', 'ip:192.168.2.1'
-            ]
+            'samplerates': [
+                n * 500000 for n in range(2, 41)
+            ],
+            'gain': ('gain', 60),
+        },
+        'limesdr': {
+            'name': 'LimeSDR',
+            'samplerates': [n * 1000000 for n in range(1, 41)],
+            'gain': ('gain', 60),
         },
         'spyserver': {
             'name': 'SpyServer',
-            'param': 'spyserver',
-            'extra_params': [
-                '--host', 'localhost',
-                '--port', '5555'
-            ]
+            'samplerates': None,
+            'gain': ('gain', 60),
         },
         'file': {
+            # Needs --file_path in the extra arguments
             'name': 'IQ File',
-            'param': 'file',
-            'extra_params': []
+            'samplerates': None,
+            'gain': None,
         },
     }
 
@@ -295,9 +286,40 @@ class PipelineManager:
                         f"[SatDump][PIPE] Pipeline load error: {e}"
                     )
 
+    @staticmethod
+    def _load_pipeline_json(filepath):
+        """
+        Load a SatDump pipeline file.
+
+        SatDump allows // and /* */ comments and trailing
+        commas, which Python's json module rejects.
+
+        Args:
+            filepath: Path to pipeline JSON file
+
+        Returns:
+            dict: Pipeline ID -> definition
+        """
+        with open(filepath, 'r', encoding='utf-8') as f:
+            content = f.read()
+
+        # Match strings first so "//" inside them is kept
+        content = re.sub(
+            r'("(?:\\.|[^"\\])*")|//[^\n]*|/\*.*?\*/',
+            lambda m: m.group(1) or '',
+            content,
+            flags=re.S
+        )
+        content = re.sub(r',(\s*[}\]])', r'\1', content)
+
+        return json.loads(content)
+
     def _parse_pipeline_file(self, filepath):
         """
-        Parse a SatDump pipeline JSON file.
+        Add the live pipelines from a SatDump pipeline file.
+
+        Only pipelines that support live reception and define
+        both a frequency and a sample rate are added.
 
         Args:
             filepath: Path to pipeline JSON file
@@ -307,46 +329,58 @@ class PipelineManager:
         """
         loaded = 0
         try:
-            with open(filepath, 'r') as f:
-                data = json.load(f)
+            for pipeline_id, pipeline in \
+                    self._load_pipeline_json(filepath).items():
+                if not isinstance(pipeline, dict):
+                    continue
 
-            # Pipeline files may contain single or multiple defs
-            if isinstance(data, dict):
-                pipelines = [data]
-            elif isinstance(data, list):
-                pipelines = data
-            else:
-                return 0
+                name = pipeline.get('name')
+                frequencies = pipeline.get('frequencies')
+                samplerate = (
+                    pipeline.get('parameters', {})
+                    .get('samplerate', {})
+                    .get('value', pipeline.get('samplerate'))
+                )
 
-            for pipeline in pipelines:
-                name = pipeline.get('name', '')
-                pipeline_id = pipeline.get('id', '')
+                if not (name and pipeline.get('live') and
+                        frequencies and samplerate):
+                    continue
 
-                if name and pipeline_id:
-                    self._dynamic_pipelines[name] = {
-                        'id': pipeline_id,
-                        'frequency': pipeline.get(
-                            'frequency', 137e6
-                        ),
-                        'samplerate': pipeline.get(
-                            'samplerate', 2.048e6
-                        ),
-                        'satellite': pipeline.get(
-                            'name', 'Unknown'
-                        ),
-                        'description': pipeline.get(
-                            'description', ''
-                        ),
-                        'products': [],
-                        'source_type': 'rtlsdr',
-                        'from_satdump': True
-                    }
-                    loaded += 1
+                frequency = frequencies[0][1]
+                self._dynamic_pipelines[name] = {
+                    'id': pipeline_id,
+                    'frequency': frequency,
+                    'samplerate': samplerate,
+                    'satellite': name,
+                    'band': self._band_for(frequency),
+                    'description': ', '.join(
+                        f"{label} {freq / 1e6:g} MHz"
+                        for label, freq in frequencies
+                    ),
+                    'products': [],
+                    'source_type': 'rtlsdr',
+                    'from_satdump': True
+                }
+                loaded += 1
 
         except Exception as e:
-            print(f"[SatDump][PIPE] Pipeline parse error: {e}")
+            print(
+                f"[SatDump][PIPE] Could not read "
+                f"{os.path.basename(filepath)}: {e}"
+            )
 
         return loaded
+
+    @staticmethod
+    def _band_for(frequency):
+        """Get the band name for a frequency in Hz."""
+        for limit, band in (
+            (300e6, 'VHF'), (1e9, 'UHF'), (2e9, 'L-Band'),
+            (4e9, 'S-Band'), (8e9, 'C-Band'), (12e9, 'X-Band')
+        ):
+            if frequency < limit:
+                return band
+        return 'Other'
 
     def get_all_pipelines(self):
         """
@@ -392,19 +426,19 @@ class PipelineManager:
     def build_command(self, pipeline_name, output_dir,
                       source_override=None,
                       frequency_override=None,
-                      extra_args=None):
+                      extra_args=None,
+                      config=None):
         """
-        Build a SatDump CLI command for a pipeline.
-
-        Constructs the complete command line for running
-        a SatDump live pipeline from the given parameters.
+        Build a SatDump CLI command for live reception.
 
         Args:
             pipeline_name: Name of pipeline to run
             output_dir: Directory for output products
             source_override: SDR source to use
             frequency_override: Frequency override in Hz
-            extra_args: Additional CLI arguments
+            extra_args: Additional CLI arguments. SatDump uses
+                the last value given, so these win.
+            config: Plugin configuration with SDR settings
 
         Returns:
             list: Command and arguments, or None on error
@@ -418,46 +452,108 @@ class PipelineManager:
             print("[SatDump][PIPE] satdump binary not found")
             return None
 
-        # Get source configuration
-        source_key = source_override or pipeline.get(
-            'source_type', 'rtlsdr'
-        )
-        source_config = self.SDR_SOURCES.get(
-            source_key, self.SDR_SOURCES['rtlsdr']
-        )
+        config = config or {}
+        configured = config.get('sdr_source', 'rtlsdr')
+        source = source_override or configured
+        if source not in self.SDR_SOURCES:
+            print(f"[SatDump][PIPE] Unknown SDR source: {source}")
+            return None
 
-        # Get frequency
-        frequency = frequency_override or pipeline.get(
-            'frequency', 137.1e6
-        )
+        frequency = frequency_override or pipeline['frequency']
 
-        # Get sample rate
-        samplerate = pipeline.get('samplerate', 2.048e6)
-
-        # Build base command
         cmd = [
             self.satdump_binary,
             'live',
-            pipeline['id'],           # Pipeline ID
-            output_dir,               # Output directory
-            '--source', source_config['param'],
-            '--samplerate', self._format_rate(samplerate),
-            '--frequency', str(int(frequency)),
+            pipeline['id'],
+            output_dir,
+            '--source', source,
+            '--samplerate', str(self.select_samplerate(
+                source, pipeline['samplerate']
+            )),
+            '--frequency', str(int(round(frequency))),
         ]
 
-        # Add source-specific parameters
-        cmd.extend(source_config.get('extra_params', []))
+        # Without this, live mode only saves decoded data and
+        # makes no images. APT is the exception: its images are
+        # made live, and this step crashes SatDump 1.2.2 because
+        # the NOAA satellites have left the public orbit data.
+        if pipeline['id'] != 'noaa_apt':
+            cmd += ['--finish_processing', 'true']
 
-        # Add any extra arguments
+        cmd.extend(self._source_args(
+            source, config, use_device_id=(source == configured)
+        ))
+        cmd.extend(pipeline.get('extra_params', []))
+
         if extra_args:
             cmd.extend(extra_args)
 
         return cmd
 
+    def select_samplerate(self, source, wanted):
+        """
+        Get the lowest rate a source supports that is at least
+        the wanted rate, or its highest rate if none is.
+
+        Args:
+            source: SDR source key
+            wanted: Pipeline sample rate in Hz
+
+        Returns:
+            int: Sample rate in Hz
+        """
+        rates = self.SDR_SOURCES[source]['samplerates']
+        if not rates:
+            return int(wanted)
+        return next((r for r in rates if r >= wanted), rates[-1])
+
+    def _source_args(self, source, config, use_device_id):
+        """
+        Build the SDR options from the plugin settings.
+
+        Args:
+            source: SDR source key
+            config: Plugin configuration
+            use_device_id: Whether the configured device ID
+                belongs to this source
+
+        Returns:
+            list: CLI arguments
+        """
+        args = []
+
+        # SatDump matches this against the device serial. Leave
+        # it out for the default '0' so it picks the device.
+        device_id = str(config.get('sdr_device_id') or '').strip()
+        if use_device_id and device_id not in ('', '0'):
+            args += ['--source_id', device_id]
+
+        gain_option = self.SDR_SOURCES[source]['gain']
+        gain = config.get('sdr_gain')
+        if gain_option and gain is not None:
+            option, maximum = gain_option
+            args += [f'--{option}', str(min(gain, maximum))]
+
+        if source == 'rtlsdr' and config.get('sdr_ppm'):
+            args += ['--ppm_correction', str(config['sdr_ppm'])]
+
+        if source == 'spyserver':
+            args += [
+                '--ip_address',
+                config.get('spyserver_host') or 'localhost',
+                '--port',
+                str(config.get('spyserver_port') or 5555)
+            ]
+
+        return args
+
     def build_offline_command(self, pipeline_name, input_file,
                                output_dir, extra_args=None):
         """
-        Build a SatDump command for offline file processing.
+        Build a SatDump command for an IQ recording.
+
+        Unless the file is a WAV that says so itself, extra_args
+        must give --samplerate and --baseband_format.
 
         Args:
             pipeline_name: Pipeline to use
@@ -472,37 +568,15 @@ class PipelineManager:
         if not pipeline or not self.satdump_binary:
             return None
 
-        cmd = [
+        return [
             self.satdump_binary,
-            'process',              # Process mode (not live)
             pipeline['id'],
+            'baseband',             # Input level: raw IQ
             input_file,
             output_dir,
+            *pipeline.get('extra_params', []),
+            *(extra_args or []),
         ]
-
-        if extra_args:
-            cmd.extend(extra_args)
-
-        return cmd
-
-    @staticmethod
-    def _format_rate(rate):
-        """
-        Format sample rate for SatDump command line.
-
-        Args:
-            rate: Sample rate in Hz (float or int)
-
-        Returns:
-            str: Formatted rate string (e.g., '2.048M')
-        """
-        rate = float(rate)
-        if rate >= 1e6:
-            return f"{rate/1e6:.3f}M"
-        elif rate >= 1e3:
-            return f"{rate/1e3:.3f}K"
-        else:
-            return str(int(rate))
 
     def get_satellites_by_category(self):
         """
