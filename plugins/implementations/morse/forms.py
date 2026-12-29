@@ -30,7 +30,7 @@ class MorseSettingsForm(FlaskForm):
 
     farnsworth_wpm = IntegerField(
         'Farnsworth Speed (WPM)',
-        validators=[Optional(), NumberRange(min=1, max=40)],
+        validators=[Optional(), NumberRange(min=0, max=40)],
         default=0,
         description=(
             'Slower inter-character spacing for learners. '
@@ -126,6 +126,15 @@ class MorseSettingsForm(FlaskForm):
         'My Callsign',
         validators=[Optional(), Length(max=15)],
         description='Your callsign (for logbook entries)'
+    )
+
+    auto_start = BooleanField(
+        'Start receiving when the app starts',
+        default=False,
+        description=(
+            'Only one plugin can use an RTL-SDR at a time. '
+            'Leave this off if other plugins share it'
+        )
     )
 
     submit = SubmitField('Save Settings')
