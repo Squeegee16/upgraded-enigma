@@ -301,6 +301,7 @@
                         <div class="freq-display"
                              id="freq-display">
                             {{ "%.4f"|format(
+                               status.get('frequency') or
                                config.get(
                                    'center_frequency_mhz',
                                    851.0125)) }}
@@ -907,7 +908,7 @@
                                             'Unit:{{ frame.get("source_unit", "") }}',
                                             {{ frame.get('talkgroup', 0) }},
                                             '{{ frame.get("nac", "0") }}',
-                                            {{ config.get('center_frequency_mhz', 851) }}
+                                            {{ frame.get('frequency') or config.get('center_frequency_mhz', 851) }}
                                         )"
                                         title="Log contact">
                                     <i class="fas fa-book"></i>
@@ -1289,7 +1290,7 @@ function refreshFrames() {
                 (f.source_unit || '') + '\',' +
                 (f.talkgroup || 0) + ',\'' +
                 (f.nac || '0') + '\',' +
-                '{{ config.get("center_frequency_mhz", 851) }})">' +
+                (f.frequency || {{ config.get("center_frequency_mhz", 851) }}) + ')">' +
                 '<i class="fas fa-book"></i>' +
                 '</button>' : '';
 
@@ -1424,6 +1425,13 @@ function pollStatus() {
                     'stat-units'
                 ).textContent =
                     s.units_heard || 0;
+            }
+
+            // Tuned frequency, which changes during a survey
+            if (data.running && data.frequency) {
+                document.getElementById(
+                    'freq-display'
+                ).textContent = data.frequency.toFixed(4);
             }
 
             // Scan state badge
