@@ -24,12 +24,12 @@ RTL-SDR Dependency Handling:
 
 Architecture:
     RTL-SDR mode:
-        RTL-SDR -> IQ samples -> AM demodulate ->
-        Goertzel tone detect -> MorseEngine decode
+        RTL-SDR -> IQ samples -> CWDetector ->
+        MorseEngine decode
 
     Radio mode:
         Radio audio output -> sound card ->
-        sounddevice capture -> Goertzel tone detect ->
+        sounddevice capture -> CWDetector ->
         MorseEngine decode
 
     Mock mode:
@@ -38,6 +38,7 @@ Architecture:
 """
 
 import ctypes
+import queue
 import threading
 import time
 import math
@@ -94,6 +95,9 @@ except Exception as e:
 # numpy (signal processing)
 try:
     import numpy as np
+    from plugins.implementations.morse.cw_detector import (
+        CWDetector
+    )
     NUMPY_AVAILABLE = True
 except ImportError:
     NUMPY_AVAILABLE = False
@@ -117,6 +121,10 @@ TUNER_R820T = 5
 
 # These tuners do not work below this frequency
 HF_LIMIT_HZ = 24000000
+
+# The SDR is tuned this far above the signal, because it adds a
+# false carrier of its own in the middle of its range
+SDR_OFFSET_HZ = 50000
 
 
 class SDRMorseReceiver:
@@ -296,7 +304,7 @@ class SDRMorseReceiver:
                 # The driver retunes the tuner to this frequency
                 # when it is switched back on, and would fail if
                 # it were still an HF one
-                sdr.center_freq = freq
+                sdr.center_freq = freq + SDR_OFFSET_HZ
             sdr.set_direct_sampling('q' if direct else 0)
             self._status['direct_sampling'] = direct
             print(
@@ -304,7 +312,7 @@ class SDRMorseReceiver:
                 f"{'on' if direct else 'off'}"
             )
 
-        sdr.center_freq = freq
+        sdr.center_freq = freq + SDR_OFFSET_HZ
 
         # Direct sampling bypasses the tuner and its gain, and
         # the tuner forgets its gain when it is switched back on
@@ -403,7 +411,7 @@ class SDRMorseReceiver:
                 method = '[PLUGIN] Mock (RTL-SDR unavailable)'
 
         elif self._source == 'radio':
-            if SOUNDDEVICE_AVAILABLE:
+            if SOUNDDEVICE_AVAILABLE and NUMPY_AVAILABLE:
                 target = self._audio_receive_loop
                 method = 'Radio audio'
             else:
@@ -472,14 +480,16 @@ class SDRMorseReceiver:
         """
         RTL-SDR receive and CW decode loop.
 
-        Reads IQ samples from RTL-SDR, demodulates AM,
-        applies Goertzel tone detection, and sends
+        Reads IQ samples from RTL-SDR and queues them for the
+        decode thread, which finds the Morse signal and sends
         tone events to the MorseEngine.
 
         Falls back to mock mode if RTL-SDR cannot be
         opened (e.g. device not plugged in, permission
         error, or device in use by another app).
         """
+        blocks = None
+
         # Double-check that pyrtlsdr is available
         # (may have been imported but device may fail)
         if not RTLSDR_AVAILABLE:
@@ -590,11 +600,8 @@ class SDRMorseReceiver:
             # Main receive loop
             # --------------------------------------------------
             block_size = 16384
-            prev_tone = False
-            silence_start = None
-            tone_freq = self.config.get('tone_hz', 700)
-            threshold = self.config.get(
-                'tone_detection_threshold', 0.01
+            blocks = self._start_decoder(
+                self._sample_rate, lambda: -SDR_OFFSET_HZ
             )
 
             print("[Morse][SDR] RTL-SDR receive loop started")
@@ -620,61 +627,17 @@ class SDRMorseReceiver:
                         request['done'].set()
 
                 try:
-                    # Read IQ samples
-                    samples = sdr.read_samples(block_size)
-
-                    if not NUMPY_AVAILABLE:
-                        time.sleep(0.1)
-                        continue
-
-                    # AM demodulate: magnitude of IQ
-                    magnitude = np.abs(samples)
-
-                    # Normalise to 0-1
-                    max_val = magnitude.max()
-                    if max_val > 0:
-                        magnitude = magnitude / max_val
-
-                    # Decimate to audio rate (~8 kHz)
-                    audio_rate = 8000
-                    decimate = max(
-                        1, self._sample_rate // audio_rate
-                    )
-                    audio = magnitude[::decimate]
-
-                    # Detect morse tone
-                    tone_detected = (
-                        self.engine.detect_tone_in_samples(
-                            audio, audio_rate,
-                            threshold=threshold
-                        )
-                    )
-
-                    # Update status
-                    level = float(np.mean(magnitude))
-                    self._status['signal_level'] = level
-                    self._status['tone_detected'] = (
-                        tone_detected
-                    )
+                    # Only read here and decode in another thread.
+                    # The SDR drops samples between reads, which
+                    # would upset the timing.
+                    data = np.frombuffer(
+                        sdr.read_bytes(block_size * 2),
+                        dtype=np.uint8
+                    ).copy()
+                    self._add_block(blocks, data)
                     self._status['samples_processed'] += (
                         block_size
                     )
-
-                    # Send tone events to engine
-                    ts = time.time() * 1000
-                    if tone_detected != prev_tone:
-                        self.engine.process_tone_event(
-                            tone_detected, ts
-                        )
-                        prev_tone = tone_detected
-                        if not tone_detected:
-                            silence_start = ts
-                    elif not tone_detected and \
-                            silence_start is not None:
-                        silence_ms = ts - silence_start
-                        self.engine.process_silence(
-                            silence_ms
-                        )
 
                 except Exception as e:
                     print(
@@ -689,6 +652,9 @@ class SDRMorseReceiver:
             self._status['error'] = str(e)
 
         finally:
+            if blocks:
+                blocks.put(None)
+
             # Always clean up the SDR device
             if self._sdr_device is not None:
                 try:
@@ -700,6 +666,101 @@ class SDRMorseReceiver:
             get_device_manager().release('sdr', 'Morse')
 
             print("[Morse][SDR] RTL-SDR loop ended")
+
+    # ----------------------------------------------------------
+    # Decoding
+    # ----------------------------------------------------------
+
+    def _start_decoder(self, sample_rate, get_shift):
+        """
+        Start a thread that decodes blocks of samples.
+
+        Args:
+            sample_rate: Samples per second
+            get_shift: Function that returns where the signal is
+                in the samples, in Hz
+
+        Returns:
+            queue.Queue: Takes blocks of samples, and None to end
+        """
+        blocks = queue.Queue(maxsize=100)
+        threading.Thread(
+            target=self._decode_loop,
+            args=(blocks, sample_rate, get_shift),
+            daemon=True,
+            name='morse-decoder'
+        ).start()
+        return blocks
+
+    def _add_block(self, blocks, data):
+        """Queue a block, or drop it if decoding is far behind."""
+        try:
+            blocks.put_nowait(data)
+        except queue.Full:
+            self._status['error'] = (
+                "Decoding is too slow, samples were lost"
+            )
+
+    def _decode_loop(self, blocks, sample_rate, get_shift):
+        """
+        Decode queued blocks until None arrives.
+
+        Args:
+            blocks: Queue of sample blocks
+            sample_rate: Samples per second
+            get_shift: Function that returns the signal's place
+        """
+        detector = settings = None
+        up_since = 0.0
+
+        while True:
+            data = blocks.get()
+            if data is None:
+                break
+
+            try:
+                # A changed setting or frequency needs a new
+                # detector
+                current = (
+                    get_shift(), self.engine.wpm,
+                    self.config.get(
+                        'tone_detection_threshold', 0.01
+                    )
+                )
+                if (current, self._center_freq) != settings:
+                    settings = (current, self._center_freq)
+                    detector = CWDetector(sample_rate, *current)
+                    self.engine.process_tone_event(False, up_since)
+                    up_since = 0.0
+
+                if data.dtype == np.uint8:
+                    # SDR bytes: I and Q in turn
+                    data = (data[0::2] - 127.5) + \
+                        1j * (data[1::2] - 127.5)
+
+                events, now = detector.process(
+                    data, min_ms=self.engine.rx_dot_ms * 0.35
+                )
+                for down, at in events:
+                    if down:
+                        self.engine.process_silence(at - up_since)
+                    else:
+                        up_since = at
+                    self.engine.process_tone_event(down, at)
+                if not detector.key_down:
+                    self.engine.process_silence(now - up_since)
+
+                self._status['tone_detected'] = detector.key_down
+                self._status['signal_level'] = max(
+                    0.0, min(1.0, detector.snr_db / 40)
+                )
+            except Exception as e:
+                self._status['error'] = f"Decode error: {e}"
+                print(f"[Morse][SDR] Decode error: {e}")
+                detector = settings = None
+
+        self._status['tone_detected'] = False
+        self._status['signal_level'] = 0.0
 
     # ----------------------------------------------------------
     # Audio receive loop (radio mode)
@@ -723,75 +784,33 @@ class SDRMorseReceiver:
             return
 
         rate = self._audio_sample_rate
-        block_ms = 50
-        block_samples = int(rate * block_ms / 1000)
-        tone_freq = self.config.get('tone_hz', 700)
-        threshold = self.config.get(
-            'tone_detection_threshold', 0.005
+        block_samples = int(rate * 0.05)
+        audio_device = (
+            self.config.get('radio_audio_device')
+            or self._audio_device
         )
-
-        prev_tone = False
-        silence_start = None
 
         print(
             f"[Morse][SDR] Starting audio capture "
-            f"(device: "
-            f"{self._audio_device or 'default'})"
+            f"(device: {audio_device or 'default'})"
+        )
+
+        blocks = self._start_decoder(
+            rate, lambda: self.engine.tone_hz
         )
 
         def audio_callback(indata, frames, ts, status):
             """Sounddevice callback — called per block."""
-            if not self._running:
-                return
-
-            nonlocal prev_tone, silence_start
-
-            if NUMPY_AVAILABLE:
-                samples = indata[:, 0]
-            else:
-                # Without numpy, use basic level detection
-                samples = list(indata[:, 0])
-
-            tone_detected = (
-                self.engine.detect_tone_in_samples(
-                    samples, rate,
-                    threshold=threshold
-                )
-            )
-
-            if NUMPY_AVAILABLE:
-                import numpy as numpy_local
-                level = float(
-                    numpy_local.abs(samples).mean()
-                )
-            else:
-                level = sum(
-                    abs(s) for s in samples
-                ) / len(samples)
-
-            self._status['signal_level'] = level
-            self._status['tone_detected'] = tone_detected
-
-            event_ts = time.time() * 1000
-
-            if tone_detected != prev_tone:
-                self.engine.process_tone_event(
-                    tone_detected, event_ts
-                )
-                prev_tone = tone_detected
-                if not tone_detected:
-                    silence_start = event_ts
-            elif not tone_detected and \
-                    silence_start is not None:
-                silence_ms = event_ts - silence_start
-                self.engine.process_silence(silence_ms)
+            if self._running:
+                self._add_block(blocks, indata[:, 0].copy())
+                self._status['samples_processed'] += frames
 
         try:
             with sd.InputStream(
                 samplerate=rate,
                 channels=1,
                 blocksize=block_samples,
-                device=self._audio_device,
+                device=audio_device,
                 callback=audio_callback
             ):
                 print(
@@ -811,7 +830,11 @@ class SDRMorseReceiver:
             print(
                 "[Morse][SDR] Falling back to mock mode"
             )
+            blocks.put(None)
             self._mock_receive_loop()
+
+        finally:
+            blocks.put(None)
 
     # ----------------------------------------------------------
     # Mock receive loop (always available)
@@ -893,6 +916,15 @@ class SDRMorseReceiver:
                         )
 
                 elif event_type == 'done':
+                    # The message ends with a tone, so end that
+                    self.engine.process_tone_event(
+                        False, time.time() * 1000
+                    )
+                    self.engine.process_silence(
+                        self.engine.word_space_ms
+                    )
+                    self._status['tone_detected'] = False
+                    self._status['signal_level'] = 0.0
                     time.sleep(
                         random.uniform(2.0, 4.0)
                     )
