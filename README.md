@@ -164,7 +164,7 @@ docker compose build
 docker compose up -d app backup
 ```
 
-The first build downloads and compiles a lot, so it takes a long time, especially on a Raspberry Pi. The first start takes a few minutes more. Then open https://localhost:5000, accept the [certificate warning](#certificate-warning), and register with your callsign.
+The first build downloads and compiles a lot, so it takes a long time, especially on a Raspberry Pi. The first start takes about a minute, or longer on a Raspberry Pi. It doesn't need the internet. Then open https://localhost:5000, accept the [certificate warning](#certificate-warning), and register with your callsign.
 
 ## Installation
 Docker is recommended. It includes all the programs the plugins need. The standard installation has no decoder for DMR and P25 unless you install DSD yourself.
@@ -318,7 +318,7 @@ ip addr show wlan0    # shows the server's address
 ```
 Connect the other device to the hotspot and open `https://<server address>:5000`.
 
-The pages work without internet access. Some features need it, such as installing plugins, downloading the callsign database, and Winlink over Telnet.
+The pages work without internet access. Some features need it, such as building the Docker image, downloading the callsign database, and Winlink over Telnet.
 
 ## Using the Application
 
@@ -419,7 +419,7 @@ Linux may use the dongle as a TV receiver, which blocks it for the app. `rtl_tes
 | Winlink | Email over radio or the internet | Pat |
 | WSJTX | Weak signal modes, such as FT8, FT4 and WSPR | WSJT-X |
 
-With Docker, most of these programs are already in the image, and the rest are installed the first time the app starts. Otherwise, the plugins try to install them at the first start. That needs the internet, and `sudo` for some of them. Several plugin pages also have an **Install** button.
+With Docker, all of these programs are in the image, so the app also starts without internet. Otherwise, the plugins try to install them at the first start. That needs the internet, and `sudo` for some of them. Several plugin pages also have an **Install** button.
 
 ### Plugin Notes
 - **FLdigi:** the app controls it with XML-RPC on port 7362.
@@ -459,7 +459,7 @@ To download it, click the database icon in the dashboard's Operator card, then *
 - **A Python package can't be installed:** check that you have [Python 3.9 to 3.12](#standard-installation).
 
 ### The Browser Can't Connect
-- The first start takes a few minutes. Wait until the log shows the server's address.
+- The app takes a minute or more to start, and longer the first time without Docker. Wait until the log shows the server's address.
 - Use `https://`, not `http://`.
 - Check that the port is open: `ss -tln | grep 5000`.
 - Check the firewall: `sudo ufw status`, and `sudo ufw allow 5000/tcp` to open the port.
@@ -511,7 +511,7 @@ The tests check that the app still works after a change, and help find what is b
 
 ### Before You Start
 - Install Docker and start the app once, as in the [Quick Start](#quick-start). The tests use the app's image.
-- Stay connected to the internet. Each run downloads pytest.
+- Stay connected to the internet. Except for `offline`, each run downloads pytest.
 - After changing the `Dockerfile` or `requirements.txt`, run `docker compose up -d --build app` first, so the tests use the new image.
 
 ### Running the Tests
@@ -521,6 +521,7 @@ From the application folder:
 |---|---|---|
 | `tests/run.sh` | The code, with simulated devices. Run this after every change | 2 minutes |
 | `tests/run.sh browser` | The app in a real browser. Downloads 3.4 GB the first time | 2 minutes |
+| `tests/run.sh offline` | The app's first start, without internet | 1 minute |
 | `tests/run.sh install` | The plugins' real installers, in the app's image | 3 minutes |
 | `tests/run.sh install-debian` | The same, on a clean Debian without the app's image | 15 minutes or more |
 | `tests/run.sh hardware` | Your own radio, GPS receiver and RTL-SDR | 1 minute |

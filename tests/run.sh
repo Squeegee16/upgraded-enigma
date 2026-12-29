@@ -4,6 +4,7 @@
 #
 #   tests/run.sh                       the normal tests
 #   tests/run.sh browser               the app in a real browser
+#   tests/run.sh offline               the first start, without internet
 #   tests/run.sh install               the plugins' real installers
 #   tests/run.sh install-debian        the same, without Docker's image
 #   tests/run.sh hardware [radio] [gps] [sdr]
@@ -18,7 +19,7 @@ playwright=1.49.0
 
 part=normal
 case "${1:-}" in
-    browser|install|install-debian|hardware) part="$1"; shift ;;
+    browser|offline|install|install-debian|hardware) part="$1"; shift ;;
 esac
 
 fail() { echo "$*" >&2; exit 2; }
@@ -156,6 +157,23 @@ install-debian)
         . /tmp/venv/bin/activate
         pip install -q -r requirements.txt
         pytest "$@"' bash tests/install "$@"
+    ;;
+offline)
+    # Start the whole app as Docker does, but without a network
+    docker run --rm --network none -e USE_MOCK_DEVICES=true \
+        -v "$repo:/src:ro" --entrypoint bash "$image" -c "$copy"'
+        docker-entrypoint.sh python app.py > /tmp/log 2>&1 &
+        failed() { tail -40 /tmp/log; echo "FAILED: $1"; exit 1; }
+        until python healthcheck.py > /dev/null 2>&1; do
+            kill -0 $! 2> /dev/null || failed "the app stopped"
+            [ $SECONDS -lt 180 ] || failed "no answer in 3 minutes"
+            sleep 1
+        done
+        for plugin in plugins/implementations/*/installer.py; do
+            [ -e "$(dirname "$plugin")/.installed" ] ||
+                failed "$plugin did not finish"
+        done
+        echo "PASSED: started in $SECONDS seconds with every plugin"'
     ;;
 browser)
     # The tests and the browser share a network of their own
