@@ -37,6 +37,7 @@ Architecture:
         Used when no hardware is available.
 """
 
+import ctypes
 import threading
 import time
 import math
@@ -111,6 +112,13 @@ except ImportError:
     sd = None
 
 
+# R820T, R820T2 and R860 in the driver's list of tuners
+TUNER_R820T = 5
+
+# These tuners do not work below this frequency
+HF_LIMIT_HZ = 24000000
+
+
 class SDRMorseReceiver:
     """
     Background SDR/audio receiver for CW decode.
@@ -150,6 +158,8 @@ class SDRMorseReceiver:
         ) * 1e6)  # Convert to Hz
         self._sample_rate = 250000
         self._sdr_device = None
+        self._can_direct_sample = False
+        self._retune = None  # Request for the receive thread
 
         # Audio settings (radio mode)
         self._audio_device = config.get(
@@ -172,6 +182,7 @@ class SDRMorseReceiver:
             'numpy_available': NUMPY_AVAILABLE,
             'sounddevice_available': SOUNDDEVICE_AVAILABLE,
             'fallback_reason': None,
+            'direct_sampling': False,
         }
 
         # Signal level history
@@ -222,27 +233,85 @@ class SDRMorseReceiver:
         self._center_freq = round(freq_mhz * 1e6)
         self._status['frequency'] = freq_mhz
 
-        # Update SDR if running
+        # The receive thread retunes between reads, because the
+        # device must not be changed or closed during one
         if self._sdr_device is not None:
-            try:
-                self._sdr_device.center_freq = (
-                    self._center_freq
-                )
-                print(
-                    f"[Morse][SDR] Frequency updated: "
-                    f"{freq_mhz:.4f} MHz"
-                )
-            except Exception as e:
-                print(
-                    f"[Morse][SDR] Frequency update error: "
-                    f"{e}"
-                )
-                return False, (
-                    f"The SDR could not tune to "
-                    f"{freq_mhz:.4f} MHz: {e}"
-                )
+            request = {'done': threading.Event(), 'error': None}
+            self._retune = request
+            if not request['done'].wait(timeout=3) and \
+                    self._running:
+                return False, "The SDR did not respond"
+            if request['error']:
+                return False, request['error']
 
         return True, f"Frequency: {freq_mhz:.4f} MHz"
+
+    def _supports_direct_sampling(self, sdr, device_index):
+        """
+        Check for a dongle that receives HF by direct sampling.
+
+        An RTL-SDR Blog V3 has no USB name of its own that can be
+        relied on. This is the rule its maker's driver uses: an
+        R820T or R860 tuner, unless it is a V4L. The V4 has another
+        tuner type, and its driver handles HF by itself.
+
+        Args:
+            sdr: Open RTL-SDR device
+            device_index: Index of the device
+
+        Returns:
+            bool: True if direct sampling should be used on HF
+        """
+        try:
+            if sdr.get_tuner_type() != TUNER_R820T:
+                return False
+        except Exception:
+            return False
+
+        try:
+            names = [(ctypes.c_ubyte * 256)() for _ in range(3)]
+            _rtlsdr_module.librtlsdr \
+                .rtlsdr_get_device_usb_strings(
+                    device_index, *names
+                )
+            product = bytes(names[1]).split(b'\0')[0]
+            return product != b'Blog V4L'
+        except Exception:
+            return True
+
+    def _tune(self, sdr):
+        """
+        Tune the SDR, using direct sampling on HF if supported.
+
+        Args:
+            sdr: Open RTL-SDR device
+        """
+        freq = self._center_freq
+        direct = (
+            self._can_direct_sample and freq < HF_LIMIT_HZ
+        )
+
+        if direct != self._status['direct_sampling']:
+            if not direct:
+                # The driver retunes the tuner to this frequency
+                # when it is switched back on, and would fail if
+                # it were still an HF one
+                sdr.center_freq = freq
+            sdr.set_direct_sampling('q' if direct else 0)
+            self._status['direct_sampling'] = direct
+            print(
+                f"[Morse][SDR] Direct sampling: "
+                f"{'on' if direct else 'off'}"
+            )
+
+        sdr.center_freq = freq
+
+        # Direct sampling bypasses the tuner and its gain, and
+        # the tuner forgets its gain when it is switched back on
+        if not direct:
+            sdr.gain = self.config.get('sdr_gain', 30)
+
+        print(f"[Morse][SDR] Tuned to {freq / 1e6:.4f} MHz")
 
     def set_source(self, source):
         """
@@ -486,11 +555,15 @@ class SDRMorseReceiver:
 
             # Configure SDR
             try:
-                sdr.center_freq = self._center_freq
-                sdr.sample_rate = self._sample_rate
-                sdr.gain = self.config.get(
-                    'sdr_gain', 30
+                self._status['direct_sampling'] = False
+                self._can_direct_sample = (
+                    self._supports_direct_sampling(
+                        sdr, device_index
+                    )
                 )
+                sdr.sample_rate = self._sample_rate
+                self._tune(sdr)
+                self._retune = None
                 self._sdr_device = sdr
                 print(
                     f"[Morse][SDR] RTL-SDR configured: "
@@ -500,6 +573,11 @@ class SDRMorseReceiver:
             except Exception as e:
                 print(
                     f"[Morse][SDR] SDR config error: {e}"
+                )
+                self._status['error'] = (
+                    f"The SDR could not be set to "
+                    f"{self._center_freq / 1e6:.4f} MHz: {e}. "
+                    f"Running in demo mode"
                 )
                 try:
                     sdr.close()
@@ -522,6 +600,25 @@ class SDRMorseReceiver:
             print("[Morse][SDR] RTL-SDR receive loop started")
 
             while self._running:
+                request, self._retune = self._retune, None
+                if request:
+                    try:
+                        self._tune(sdr)
+                    except Exception as e:
+                        # The library closes the device when
+                        # tuning fails, so this cannot go on
+                        request['error'] = (
+                            f"The SDR could not tune to "
+                            f"{self._center_freq / 1e6:.4f} MHz, "
+                            f"receiver stopped: {e}"
+                        )
+                        self._status['error'] = request['error']
+                        self._status['running'] = False
+                        self._running = False
+                        break
+                    finally:
+                        request['done'].set()
+
                 try:
                     # Read IQ samples
                     samples = sdr.read_samples(block_size)
@@ -599,6 +696,7 @@ class SDRMorseReceiver:
                 except Exception:
                     pass
                 self._sdr_device = None
+            self._status['direct_sampling'] = False
             get_device_manager().release('sdr', 'Morse')
 
             print("[Morse][SDR] RTL-SDR loop ended")
