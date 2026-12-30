@@ -673,6 +673,14 @@ upgraded-enigma/
 ```
 </details>
 
+## Updating Station
+
+1. In the app folder, run `git switch main && git pull`.
+2. Check that `.env` has `RADIO_MODEL=1036` for the FT-891.
+3. Run `docker compose up -d --build app`. This build will take a long time, especially on a Pi.
+4. Run `tests/run.sh offline` to confirm that it starts without internet.
+5. With your equipment plugged in, run `tests/run.sh hardware`. The app hasn't been tested with a real radio, GPS or RTL-SDR yet, so this is the most useful check to do next.
+
 ## Contributing
 
 ### Reporting Bugs
